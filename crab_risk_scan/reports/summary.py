@@ -332,7 +332,11 @@ def complete_inputs(imports):
 
 
 def coverage_complete(report):
-    return not report.get("errors") and not any(coverage_gap(entry) for entry in report["imports"])
+    # A built-in check whose optional parser is absent did not run, although it is not an error.
+    unparsed = any("parser_not_installed" in scope["reasons"]
+                   for scope in report.get("container_coverage", {}).values())
+    return not report.get("errors") and not unparsed and not any(
+        coverage_gap(entry) for entry in report["imports"])
 
 
 def posture(report):

@@ -156,7 +156,7 @@ If a supplied trace is malformed, refers outside the checkout, or lacks a source
 
 ## Pinch parsers
 
-Install `python -m pip install '.[pinch]'` from the trusted scanner checkout. PostgreSQL parsing uses SQLFluff 4.2.0. For Mojo, pass the absolute path to a compiled trusted grammar with `--mojo-grammar`. CI builds commit `99fe918e69f087f910ef3b11eba31eb0d7e54edf` of HerringtonDarkholme/tree-sitter-mojo and uses py-tree-sitter 0.25.2. Keep the library outside the scanned snapshot. A missing parser, a missing grammar or unsupported syntax gives exit 2 for eligible files.
+Install `python -m pip install '.[pinch]'` from the trusted scanner checkout. PostgreSQL parsing uses SQLFluff 4.2.0. For Mojo, pass the absolute path to a compiled trusted grammar with `--mojo-grammar`. CI builds commit `99fe918e69f087f910ef3b11eba31eb0d7e54edf` of HerringtonDarkholme/tree-sitter-mojo and uses py-tree-sitter 0.25.2. Keep the library outside the scanned snapshot. Without the parser or the grammar, eligible files are skipped and reported once per check as a `container_coverage` scope (`sql`, `mojo`, `templates`) with reason `parser_not_installed`; the exit status is unchanged. Unsupported syntax gives exit 2, as does `--mojo-grammar` without the Tree-sitter binding.
 
 ```sh
 cc -O2 -fPIC -Isrc -c src/parser.c -o parser.o

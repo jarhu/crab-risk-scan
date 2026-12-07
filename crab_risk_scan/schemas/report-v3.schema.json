@@ -25,7 +25,10 @@
       "properties": {
         "dockerfile": {"$ref": "#/$defs/containerScope"},
         "compose": {"$ref": "#/$defs/containerScope"},
-        "image-config": {"$ref": "#/$defs/containerScope"}
+        "image-config": {"$ref": "#/$defs/containerScope"},
+        "sql": {"$ref": "#/$defs/containerScope"},
+        "mojo": {"$ref": "#/$defs/containerScope"},
+        "templates": {"$ref": "#/$defs/containerScope"}
       }
     },
     "imports": {"type": "array", "items": {"$ref": "#/$defs/import"}},

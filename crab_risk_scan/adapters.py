@@ -1,5 +1,6 @@
 """Read untrusted scanner JSON. Only explicitly selected fields leave an adapter."""
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -28,6 +29,7 @@ BROWSER_REMEDIATION = {
     "crab-lit-raw-html": "Use ordinary Lit text interpolation for dynamic values.",
 }
 SARIF_RESULT_LIMIT = 100_000
+_RESOURCE_BLANKS = {"Cc", "Cf", "Cs", "Co", "Zl", "Zp", "Zs"}
 
 
 @dataclass
@@ -279,6 +281,9 @@ def checkov(doc, root):
         for row in failed:
             path = checkov_path(row, root)
             start, end = array(row["file_line_range"])
+            if type(start) is int and start == 0 and type(end) is int and end >= 0:
+                # Checkov reports file-level results (a missing top-level key) from line 0.
+                start, end = 1, max(end, 1)
             if framework == "secrets":
                 # Checkov names a secret finding by the SHA-1 of the secret value. That hash would let
                 # report readers verify guesses, so the resource is dropped like Gitleaks secrets.
@@ -300,8 +305,8 @@ def checkov(doc, root):
                 resource = f"/{path}.{instruction}"
                 if len(resource) > 512:  # path is already preserved separately
                     resource = f"Dockerfile.{instruction}"
-            elif not isinstance(resource, str) or not re.fullmatch(r"""[\w.:/@+\[\]"'=-]{1,512}""", resource):
-                raise ValueError("invalid resource address")
+            else:
+                resource = resource_label(resource)
             hit = source("checkov", "Burrow", row["check_id"], path,
                          start, end, row.get("severity") or "unknown", identity=resource)
             hit.update(resource=resource, framework=framework)
@@ -309,6 +314,21 @@ def checkov(doc, root):
                 hit["help_uri"] = row["guideline"]
             result.findings.append(hit)
     return result
+
+
+def resource_label(value):
+    """A producer's resource name as one printable line.
+
+    Names such as Checkov's ``on(<workflow name>)`` repeat free text chosen by the scanned author, so
+    control, format and separator characters become single spaces and the result is capped, not rejected.
+    """
+    if not isinstance(value, str):
+        raise ValueError("invalid resource address")
+    text = "".join(" " if unicodedata.category(c) in _RESOURCE_BLANKS else c for c in value[:4096])
+    text = " ".join(text.split())[:512].rstrip()
+    if not text:
+        raise ValueError("invalid resource address")
+    return text
 
 
 def checkov_path(row, root):
@@ -408,8 +428,9 @@ def cvss_from_trivy(data):
 
 
 def trivy(doc, root, *, image=False):
-    expected = "container_image" if image else "filesystem"
-    if doc["SchemaVersion"] != 2 or doc["ArtifactType"] != expected:
+    # Trivy labels a filesystem scan of a Git working tree "repository"; the results have the same shape.
+    expected = {"container_image"} if image else {"filesystem", "repository"}
+    if doc["SchemaVersion"] != 2 or not isinstance(doc["ArtifactType"], str) or doc["ArtifactType"] not in expected:
         raise ValueError("unsupported Trivy document")
     digest = None
     if image:

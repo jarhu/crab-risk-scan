@@ -89,6 +89,10 @@ def scan(root, *, grammar=None):
     text_checks = {".html": html, ".htm": html, ".sql": postgres, ".mojo": check_mojo, ".🔥": check_mojo}
 
     text_checks.update(dict.fromkeys((".j2", ".jinja", ".jinja2"), inspect_jinja))
+    # Optional parsers, by coverage scope. A missing one is recorded once per scope, like a missing engine.
+    parsers = {".sql": "sql", ".mojo": "mojo", ".🔥": "mojo", ".j2": "templates", ".jinja": "templates",
+               ".jinja2": "templates"}
+    unparsed = {}
 
     def walk_error(exc):
         errors.append({"path": Path(exc.filename).relative_to(root).as_posix(), "reason": "walk_error"})
@@ -127,7 +131,18 @@ def scan(root, *, grammar=None):
                         _record(coverage[scope], len(hits), reasons)
                         errors.extend({"path": rel, "reason": reason} for reason in reasons)
                     else:
-                        hits = list(check(source))
+                        try:
+                            hits = list(check(source))
+                        except ImportError:
+                            parser = parsers.get(path.suffix.lower())
+                            if parser is None:
+                                raise
+                            if parser == "mojo" and grammar is not None:
+                                # The caller asked for this check, so its missing parser is an error.
+                                errors.append({"path": rel, "reason": "parser_not_installed"})
+                            else:
+                                unparsed[parser] = unparsed.get(parser, 0) + 1
+                            continue
                     for hit in hits:
                         findings.append(dict(path=rel, **{k: v for k, v in asdict(hit).items() if v is not None}))
                     scanned += 1
@@ -137,6 +152,8 @@ def scan(root, *, grammar=None):
                         _record(coverage[scope], 0, [type(exc).__name__])
     findings.sort(key=lambda f: (f["path"], f["line"], f["rule"]))
     coverage["image-config"] = _scope("no_image_archive")
+    for parser in sorted(unparsed):
+        coverage[parser] = dict(_scope("parser_not_installed"), targets=unparsed[parser])
     return {"files_scanned": scanned, "findings": findings, "container_coverage": coverage,
             "errors": sorted(errors, key=lambda e: (e["path"], e["reason"]))}
 

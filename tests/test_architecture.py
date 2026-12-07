@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crab_risk_scan.adapters import checkov, gitleaks, sarif
+from crab_risk_scan.adapters import checkov, gitleaks, sarif, trivy
 from crab_risk_scan.evidence import assign_fingerprints, purl_key
 from test_reports import cli, validate
 
@@ -197,6 +197,72 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual((hit["category"], hit["module"], hit["severity"]), ("secrets", "Sniffer", "high"))
         self.assertNotIn("resource", hit)
         self.assertNotIn(secret_hash, json.dumps(hit))
+
+    def test_checkov_workflow_resources_and_file_level_ranges(self):
+        workflows = self.root / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("name: Compile & Check\non: push\njobs: {}\n")
+
+        def row(resource, lines):
+            return {"check_id": "CKV2_GHA_1", "file_path": "/.github/workflows/ci.yml",
+                    "repo_file_path": "/.github/workflows/ci.yml", "resource": resource, "file_line_range": lines}
+
+        def load(*rows):
+            return checkov({"check_type": "github_actions", "results": {"failed_checks": list(rows)}}, self.root)
+
+        # Checkov names the resource after the workflow, and reports a missing top-level key from line 0.
+        named, padded, long = load(row("on(Compile & Check)", [0, 1]), row("on(\u202eTwo\t\nLines\x00)", [0, 0]),
+                                   row("on(" + "x " * 400 + ")", [3, 4])).findings
+        self.assertEqual((named["resource"], named["line"], named["end_line"]), ("on(Compile & Check)", 1, 1))
+        self.assertEqual((padded["resource"], padded["line"], padded["end_line"]), ("on( Two Lines )", 1, 1))
+        self.assertLessEqual(len(long["resource"]), 512)
+        self.assertEqual(long["resource"], long["resource"].strip())
+        self.assertEqual(load(row("aws_security_group.demo", [1, 2])).findings[0]["resource"],
+                         "aws_security_group.demo")
+        for resource, lines in ((None, [1, 1]), (" \t\x00", [1, 1]), ("ok", [-1, 1]), ("ok", [0, -1]),
+                                ("ok", [False, 1]), ("ok", [2, 1])):
+            with self.subTest(resource=resource, lines=lines), self.assertRaises(ValueError):
+                load(row(resource, lines))
+        doc = self.collect(1, "--checkov", self.save("checkov.json", {
+            "check_type": "github_actions", "results": {"failed_checks": [row("on(Compile & Check)", [0, 1])]}}))
+        self.assertEqual((doc["errors"], doc["findings"][0]["resource"]), ([], "on(Compile & Check)"))
+
+    def test_trivy_git_working_tree_report(self):
+        doc = {"SchemaVersion": 2, "ArtifactType": "repository", "Results": [
+            {"Class": "lang-pkgs", "Type": "npm", "Target": "package-lock.json", "Vulnerabilities": [
+                {"VulnerabilityID": "CVE-2099-1000", "PkgName": "widget", "InstalledVersion": "1",
+                 "Severity": "HIGH"}]}]}
+        self.assertEqual(len(trivy(doc, self.root).findings), 1)
+        report = self.collect(1, "--trivy", self.save("trivy.json", doc))
+        self.assertEqual((report["errors"], report["imports"][0]["status"]), ([], "imported"))
+        for kind, image in (("repository", True), ("container_image", False), ("vm", False), (["repository"], False)):
+            with self.subTest(kind=kind, image=image), self.assertRaises((ValueError, KeyError)):
+                trivy(dict(doc, ArtifactType=kind, Metadata={"RepoDigests": ["r/i@sha256:" + "a" * 64]}),
+                      self.root, image=image)
+
+    def test_missing_optional_parser_is_skipped_coverage(self):
+        blocked = {"sqlfluff": None, "sqlfluff.core": None, "tree_sitter": None, "jinja2": None}
+        for name in ("a.sql", "b.sql", "demo.mojo", "page.j2"):
+            (self.root / name).write_text("GRANT SELECT ON TABLE sample TO PUBLIC;\n")
+        (self.root / "form.html").write_text('<form action="http://example.invalid/save">')
+        from crab_risk_scan import pipeline
+        from crab_risk_scan.reports import summary
+        with mock.patch.dict("sys.modules", blocked):
+            local = pipeline.scan(self.root)
+            required = pipeline.scan(self.root, grammar=self.folder / "grammar.so")
+        self.assertEqual(local["errors"], [])
+        self.assertEqual((local["files_scanned"], [f["rule"] for f in local["findings"]]), (1, ["CRAB-HTML-001"]))
+        scopes = {name: (scope["status"], scope["targets"], scope["reasons"])
+                  for name, scope in local["container_coverage"].items() if name in ("sql", "mojo", "templates")}
+        self.assertEqual(scopes, {"sql": ("skipped", 2, ["parser_not_installed"]),
+                                  "mojo": ("skipped", 1, ["parser_not_installed"]),
+                                  "templates": ("skipped", 1, ["parser_not_installed"])})
+        # An explicitly requested Mojo check stays an error when its parser is absent.
+        self.assertEqual(required["errors"], [{"path": "demo.mojo", "reason": "parser_not_installed"}])
+        self.assertNotIn("mojo", required["container_coverage"])
+        report = {"errors": [], "imports": [], "container_coverage": local["container_coverage"]}
+        self.assertFalse(summary.coverage_complete(report))
+        self.assertTrue(summary.coverage_complete(dict(report, container_coverage={})))
 
     def test_checkov_virtual_root_on_windows_and_posix(self):
         rows = [{"check_id": "CKV_AWS_24", "file_path": virtual, "repo_file_path": "/crab-synth/infra/main.tf",

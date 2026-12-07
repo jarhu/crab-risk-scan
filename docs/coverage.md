@@ -29,6 +29,11 @@ scope found a risk. Counts precede policy filtering. Checkov and Trivy keep thei
 See the [rule catalog](detection-rules.md), [mixed scan/CI fixture](../tests/test_container_scan.py),
 [live Checkov regression](../tests/test_live_infrastructure.py) and [network-isolated harness](../tests/deployment/smoke.py).
 
+The same object gains a `sql`, `mojo` or `templates` scope only when applicable files were found and the
+optional parser for that built-in check is not installed: status `skipped`, reason `parser_not_installed`,
+`targets` counting the files that were not checked. It records no error, so the exit status is unchanged,
+but reports state that coverage is incomplete.
+
 ## Checkov framework coverage
 
 `scan` records `imports[].frameworks` on Checkov inputs. Read the framework row, not just the engine exit status: one invocation can evaluate a manifest, skip a chart and encounter a parse error in another framework.
@@ -106,10 +111,10 @@ Policy files can override a rule's severity with `rules.severity`, for example `
 | Bandit | `test_id`, severity, confidence, line range, byte offsets, `issue_cwe.id` as `cwe`, `more_info` as `help_uri` |
 | Opengrep | `check_id`, severity, line and column span, `extra.metadata.cwe` normalized to `CWE-n`, the first http(s) URL in `metadata.references`, `source` or `shortlink` as `help_uri`. Bundled IDs are reviews except `crab-browser-html-flow` with a valid trace, which has kind `vulnerability`. |
 | Gitleaks | Rule ID, file, line and column span. Secret, match, fingerprint and commit metadata are discarded. |
-| Checkov | Check ID, severity, framework, resource, line range, `guideline` as `help_uri`. Results of the `secrets` framework become `secrets` findings (module Sniffer, severity high when Checkov gives none). Their resource is dropped, because Checkov sets it to the SHA-1 of the secret. |
+| Checkov | Check ID, severity, framework, resource, line range, `guideline` as `help_uri`. A resource is kept as one printable line: control, format and separator characters become single spaces and the text is capped at 512 characters, because GitHub Actions resources repeat the workflow's free-text name (`on(Build and test)`). A range starting at line 0 marks a file-level result and is reported at line 1. Results of the `secrets` framework become `secrets` findings (module Sniffer, severity high when Checkov gives none). Their resource is dropped, because Checkov sets it to the SHA-1 of the secret. |
 | ShellCheck | Code, level, span, `https://www.shellcheck.net/wiki/SC<code>` as `help_uri` |
 | PSScriptAnalyzer | Rule name, severity, extent, the Microsoft Learn rule page for built-in `PS*` rules as `help_uri` |
-| Trivy | Advisory, package, package URL, `CweIDs`, `CVSS` (the `nvd` V3 score and vector, else another vendor with a numeric score), the first `FixedVersion`, `PrimaryURL` as `help_uri` |
+| Trivy | `ArtifactType` `filesystem` or `repository` (a Git working tree) for source scans. Advisory, package, package URL, `CweIDs`, `CVSS` (the `nvd` V3 score and vector, else another vendor with a numeric score), the first `FixedVersion`, `PrimaryURL` as `help_uri` |
 | OSV-Scanner | Advisory, aliases, package, package URL, `database_specific.severity`, `database_specific.cwe_ids`. A fixed version requires a matching package, ecosystem and supported `SEMVER` interval for the installed version; a Git commit is not a package upgrade. `MAL-*` advisories become `risk_type: malicious` with severity critical. |
 
 `help_uri` values must use http or https, contain no whitespace or control characters and be at most 2048 characters. Other values are dropped. Built-in rules carry their CWE: CRAB-PY-001 CWE-295, CRAB-CTR-001 CWE-250, CRAB-HTML-001 CWE-319 and CRAB-SQL-001 CWE-732.
