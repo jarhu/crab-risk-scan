@@ -38,7 +38,7 @@ Workers run the `scan` command in a subprocess, so every mode produces the same 
 
 ## Discovery and execution
 
-Built-in checks read regular UTF-8 files of up to 1 MiB and skip symlinks and common generated directories. Missing optional parsers and unparseable files count as coverage errors.
+Built-in checks read regular UTF-8 files of up to 1 MiB and skip symlinks and common generated directories. Unparseable files count as coverage errors. A missing optional parser is recorded once as a skipped `container_coverage` scope without an error, and reports then state that coverage is incomplete.
 
 `--engines auto` runs each installed engine whose file types are present and records the others as skipped. `--engines all` treats a missing engine as a failure. Engines are found through `--engine-path`, then `CRAB_ENGINE_DIR`, then absolute `PATH` entries. An executable inside the scanned directory is always rejected. Each engine runs with a restricted environment, a private working directory and home, closed standard input, a timeout and, on POSIX, resource limits. Engines write their reports to a private directory outside the target. Offline flags are the default. `crab-risk-scan db update` is the only command that fetches vulnerability databases. Containers add network isolation.
 
@@ -61,7 +61,7 @@ Exact duplicates within a producer share an observation. Rule equivalence maps c
 
 Policy evaluation runs in this order: rule profile (disabled rules, severity overrides), license findings from the inventory, exceptions, comparison with a base report, then gates. Gates cover the severity threshold, secrets, malicious packages, KEV, EPSS, licenses, per-severity counts and new findings only. Exceptions carry a status (accepted, false positive or not affected with a VEX justification), a reviewer, a reason, an optional ticket and an optional expiry. Expired exceptions stop suppressing. Unmatched exceptions are reported as stale.
 
-Exit status 2 takes precedence when coverage is incomplete. Exit status 1 means the policy failed, and 0 means it passed within the measured coverage. Renderers turn one schema 3 report into every export format. See [reporting](reporting.md).
+Exit status 2 takes precedence when the scan recorded errors. Exit status 1 means the policy failed, and 0 means it passed within the measured coverage. Renderers turn one schema 3 report into every export format. See [reporting](reporting.md).
 
 ## Server
 

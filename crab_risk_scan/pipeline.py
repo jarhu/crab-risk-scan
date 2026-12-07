@@ -62,6 +62,10 @@ class ScanResult:
     exit_code: int
 
 
+class _Unavailable(Exception):
+    """A built-in check cannot run in this installation. The argument is the coverage reason."""
+
+
 def _scope(reason="not_applicable"):
     return {"status": "skipped", "targets": 0, "findings": 0, "reasons": [reason]}
 
@@ -84,6 +88,8 @@ def scan(root, *, grammar=None):
     coverage = {"dockerfile": _scope(), "compose": _scope()}
 
     def check_mojo(source):
+        if grammar is None:
+            raise _Unavailable("grammar_not_supplied")
         return mojo(source, grammar)
 
     text_checks = {".html": html, ".htm": html, ".sql": postgres, ".mojo": check_mojo, ".🔥": check_mojo}
@@ -92,6 +98,7 @@ def scan(root, *, grammar=None):
     # Optional parsers, by coverage scope. A missing one is recorded once per scope, like a missing engine.
     parsers = {".sql": "sql", ".mojo": "mojo", ".🔥": "mojo", ".j2": "templates", ".jinja": "templates",
                ".jinja2": "templates"}
+    packages = {"sql": "sqlfluff", "mojo": "tree_sitter", "templates": "jinja2"}
     unparsed = {}
 
     def walk_error(exc):
@@ -133,15 +140,21 @@ def scan(root, *, grammar=None):
                     else:
                         try:
                             hits = list(check(source))
-                        except ImportError:
+                        except (_Unavailable, ModuleNotFoundError) as exc:
                             parser = parsers.get(path.suffix.lower())
-                            if parser is None:
+                            reason = exc.args[0] if isinstance(exc, _Unavailable) else "parser_not_installed"
+                            # Only the absent parser package itself counts. A broken installation or an
+                            # import failing inside the parser stays a scan error.
+                            if parser is None or (isinstance(exc, ModuleNotFoundError) and
+                                                  (exc.name or "").partition(".")[0] != packages[parser]):
                                 raise
                             if parser == "mojo" and grammar is not None:
                                 # The caller asked for this check, so its missing parser is an error.
-                                errors.append({"path": rel, "reason": "parser_not_installed"})
+                                errors.append({"path": rel, "reason": reason})
                             else:
-                                unparsed[parser] = unparsed.get(parser, 0) + 1
+                                count, reasons = unparsed.setdefault(parser, [0, set()])
+                                unparsed[parser][0] = count + 1
+                                reasons.add(reason)
                             continue
                     for hit in hits:
                         findings.append(dict(path=rel, **{k: v for k, v in asdict(hit).items() if v is not None}))
@@ -153,7 +166,8 @@ def scan(root, *, grammar=None):
     findings.sort(key=lambda f: (f["path"], f["line"], f["rule"]))
     coverage["image-config"] = _scope("no_image_archive")
     for parser in sorted(unparsed):
-        coverage[parser] = dict(_scope("parser_not_installed"), targets=unparsed[parser])
+        count, reasons = unparsed[parser]
+        coverage[parser] = dict(_scope(), targets=count, reasons=sorted(reasons))
     return {"files_scanned": scanned, "findings": findings, "container_coverage": coverage,
             "errors": sorted(errors, key=lambda e: (e["path"], e["reason"]))}
 

@@ -211,12 +211,12 @@ class ArchitectureTests(unittest.TestCase):
             return checkov({"check_type": "github_actions", "results": {"failed_checks": list(rows)}}, self.root)
 
         # Checkov names the resource after the workflow, and reports a missing top-level key from line 0.
-        named, padded, long = load(row("on(Compile & Check)", [0, 1]), row("on(\u202eTwo\t\nLines\x00)", [0, 0]),
-                                   row("on(" + "x " * 400 + ")", [3, 4])).findings
+        named, padded, long, huge, odd = load(
+            row("on(Compile & Check)", [0, 1]), row("on(\u202eTwo\t\nLines\x00)", [0, 0]),
+            row("a" * 511 + " b", [3, 4]), row("x" * 5000, [3, 4]), row("a\ud800b\ue000c", [3, 4])).findings
         self.assertEqual((named["resource"], named["line"], named["end_line"]), ("on(Compile & Check)", 1, 1))
         self.assertEqual((padded["resource"], padded["line"], padded["end_line"]), ("on( Two Lines )", 1, 1))
-        self.assertLessEqual(len(long["resource"]), 512)
-        self.assertEqual(long["resource"], long["resource"].strip())
+        self.assertEqual((long["resource"], huge["resource"], odd["resource"]), ("a" * 511, "x" * 512, "a b c"))
         self.assertEqual(load(row("aws_security_group.demo", [1, 2])).findings[0]["resource"],
                          "aws_security_group.demo")
         for resource, lines in ((None, [1, 1]), (" \t\x00", [1, 1]), ("ok", [-1, 1]), ("ok", [0, -1]),
@@ -241,28 +241,53 @@ class ArchitectureTests(unittest.TestCase):
                       self.root, image=image)
 
     def test_missing_optional_parser_is_skipped_coverage(self):
+        from crab_risk_scan import pinch, pipeline
+        from crab_risk_scan.reports import sarif, summary
         blocked = {"sqlfluff": None, "sqlfluff.core": None, "tree_sitter": None, "jinja2": None}
-        for name in ("a.sql", "b.sql", "demo.mojo", "page.j2"):
+        for name in ("a.sql", "b.SQL", "demo.mojo", "page.j2"):
             (self.root / name).write_text("GRANT SELECT ON TABLE sample TO PUBLIC;\n")
         (self.root / "form.html").write_text('<form action="http://example.invalid/save">')
-        from crab_risk_scan import pipeline
-        from crab_risk_scan.reports import summary
         with mock.patch.dict("sys.modules", blocked):
             local = pipeline.scan(self.root)
             required = pipeline.scan(self.root, grammar=self.folder / "grammar.so")
+            doc = self.collect(1)  # the child process lacks the parsers only where the extras are absent
         self.assertEqual(local["errors"], [])
         self.assertEqual((local["files_scanned"], [f["rule"] for f in local["findings"]]), (1, ["CRAB-HTML-001"]))
+        self.assertEqual(list(local["container_coverage"]),
+                         ["dockerfile", "compose", "image-config", "mojo", "sql", "templates"])
         scopes = {name: (scope["status"], scope["targets"], scope["reasons"])
                   for name, scope in local["container_coverage"].items() if name in ("sql", "mojo", "templates")}
         self.assertEqual(scopes, {"sql": ("skipped", 2, ["parser_not_installed"]),
-                                  "mojo": ("skipped", 1, ["parser_not_installed"]),
+                                  "mojo": ("skipped", 1, ["grammar_not_supplied"]),
                                   "templates": ("skipped", 1, ["parser_not_installed"])})
         # An explicitly requested Mojo check stays an error when its parser is absent.
         self.assertEqual(required["errors"], [{"path": "demo.mojo", "reason": "parser_not_installed"}])
         self.assertNotIn("mojo", required["container_coverage"])
+        self.assertEqual(doc["container_coverage"]["mojo"]["reasons"], ["grammar_not_supplied"])
         report = {"errors": [], "imports": [], "container_coverage": local["container_coverage"]}
         self.assertFalse(summary.coverage_complete(report))
         self.assertTrue(summary.coverage_complete(dict(report, container_coverage={})))
+        self.assertEqual([n["message"]["text"] for n in sarif.notifications(report)],
+                         ["crab/mojo skipped: grammar_not_supplied", "crab/sql skipped: parser_not_installed",
+                          "crab/templates skipped: parser_not_installed"])
+        # Another import failure is a broken installation, and stays a scan error for that file.
+        for failure in (ImportError("broken"), ModuleNotFoundError("No module named 'regex'", name="regex")):
+            with self.subTest(failure=failure), mock.patch.object(pipeline, "postgres", side_effect=failure):
+                broken = pipeline.scan(self.root)
+            self.assertEqual([e["path"] for e in broken["errors"]], ["a.sql", "b.SQL"])
+            self.assertNotIn("sql", broken["container_coverage"])
+        self.assertTrue(callable(pinch.postgres))
+
+    def test_comparison_does_not_call_unparsed_findings_fixed(self):
+        from crab_risk_scan import policy
+        tool = {"name": "crab-risk-scan", "version": "0"}
+        base = {"target": "repo", "repository": None, "tool": tool, "imports": [], "errors": []}
+        head = dict(base, policy={}, container_coverage={
+            "sql": {"status": "skipped", "targets": 1, "findings": 0, "reasons": ["parser_not_installed"]}})
+        self.assertEqual(policy.comparable_scopes(base, dict(head, container_coverage={})), {("crab", None)})
+        self.assertEqual(policy.comparable_scopes(base, head), set())
+        head["container_coverage"]["sql"]["reasons"] = ["grammar_not_supplied"]
+        self.assertEqual(policy.comparable_scopes(base, head), set())
 
     def test_checkov_virtual_root_on_windows_and_posix(self):
         rows = [{"check_id": "CKV_AWS_24", "file_path": virtual, "repo_file_path": "/crab-synth/infra/main.tf",

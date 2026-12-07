@@ -6,6 +6,8 @@ report: titles and locations are built from structured fields only.
 import datetime as dt
 from urllib.parse import quote
 
+from ..evidence import PARSER_GAPS
+
 # Characters kept as they are in a URL placed inside Markdown. Everything else, including
 # ( ) [ ] < > | \ ` " ' and spaces, is percent-encoded so a crafted URL cannot close the link,
 # start an image, add a title or split a table cell. Existing %XX escapes stay intact.
@@ -331,11 +333,15 @@ def complete_inputs(imports):
     return sum(entry["status"] in ("complete", "imported") and not coverage_gap(entry) for entry in imports)
 
 
+def unparsed_scopes(report):
+    """Built-in checks that did not run for want of an optional parser. They are gaps, not errors."""
+    scopes = report.get("container_coverage")
+    return sorted(name for name, scope in (scopes.items() if isinstance(scopes, dict) else ())
+                  if isinstance(scope, dict) and PARSER_GAPS & set(scope.get("reasons") or ()))
+
+
 def coverage_complete(report):
-    # A built-in check whose optional parser is absent did not run, although it is not an error.
-    unparsed = any("parser_not_installed" in scope["reasons"]
-                   for scope in report.get("container_coverage", {}).values())
-    return not report.get("errors") and not unparsed and not any(
+    return not report.get("errors") and not unparsed_scopes(report) and not any(
         coverage_gap(entry) for entry in report["imports"])
 
 
@@ -377,7 +383,7 @@ def recommendations(report):
         actions.append({"topic": "license", "count": found["license"], "text": SIGNAL_RECOMMENDATIONS["license"]})
     if report.get("errors"):
         actions.append({"topic": "errors", "count": len(report["errors"]), "text": SIGNAL_RECOMMENDATIONS["errors"]})
-    gaps = sum(1 for entry in report["imports"] if coverage_gap(entry))
+    gaps = sum(1 for entry in report["imports"] if coverage_gap(entry)) + len(unparsed_scopes(report))
     if gaps:
         actions.append({"topic": "coverage", "count": gaps, "text": SIGNAL_RECOMMENDATIONS["coverage"]})
     if policy["expired_exceptions"]:

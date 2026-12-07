@@ -196,6 +196,10 @@ def notifications(report):
                 text += f": {entry['reason']}"
             entries.append({"level": "note" if entry["status"] == "skipped" else "warning",
                             "message": {"text": text}, "descriptor": {"id": f"coverage/{entry['status']}"}})
+    for name in summary.unparsed_scopes(report):
+        reasons = ", ".join(report["container_coverage"][name]["reasons"])
+        entries.append({"level": "note", "message": {"text": f"crab/{name} skipped: {reasons}"},
+                        "descriptor": {"id": "coverage/skipped"}})
     return entries
 
 

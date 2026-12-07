@@ -317,7 +317,7 @@ def checkov(doc, root):
 
 
 def resource_label(value):
-    """A producer's resource name as one printable line.
+    """A producer's resource name as one line without control or formatting characters.
 
     Names such as Checkov's ``on(<workflow name>)`` repeat free text chosen by the scanned author, so
     control, format and separator characters become single spaces and the result is capped, not rejected.

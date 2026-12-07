@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from . import __version__, enrich
-from .evidence import CATEGORIES, INVALID, LEVELS, exception_eligible, fingerprint, load_json, purl_key, text, token
+from .evidence import CATEGORIES, INVALID, LEVELS, PARSER_GAPS, exception_eligible, fingerprint, load_json, purl_key, text, token
 from .triage import groups, relink
 
 POLICY_LIMIT = 1024 * 1024
@@ -244,6 +244,11 @@ def comparable_scopes(base, head):
             or any(not e.get("producer") and not e.get("path") for e in head["errors"])):
         return set()
     blocked = {e.get("producer", "crab") for e in head["errors"]}
+    scopes = head.get("container_coverage")
+    if any(isinstance(scope, dict) and PARSER_GAPS & set(scope.get("reasons") or ())
+           for scope in (scopes.values() if isinstance(scopes, dict) else ())):
+        # A built-in check without its optional parser did not run, so its findings are not verifiably gone.
+        blocked.add("crab")
     covered = set()
     if base.get("tool") == head.get("tool") and "crab" not in blocked:
         covered.add(("crab", None))

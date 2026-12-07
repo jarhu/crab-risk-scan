@@ -123,6 +123,10 @@ def validate_saved_flow(flow):
         positive_integer(step["line"])
 
 
+# Coverage reasons of a built-in check that did not run for want of an optional parser.
+PARSER_GAPS = frozenset({"parser_not_installed", "grammar_not_supplied"})
+
+
 def positive_integer(value):
     if type(value) is not int or value < 1:
         raise ValueError("invalid position")

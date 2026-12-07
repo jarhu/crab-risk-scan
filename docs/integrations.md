@@ -107,7 +107,7 @@ Paths in imported reports are checked without touching the file system. An absol
 | `--bandit` | Bandit JSON with results and errors | Keeps test_id, confidence and byte extent |
 | `--opengrep` | Opengrep native JSON with version, results and errors | Use the packaged pack (`crab-risk-scan rules`) or a trusted external pack |
 | `--osv` | OSV-Scanner JSON with lockfile sources | Keeps advisory IDs and aliases |
-| `--trivy` | Trivy schema 2 filesystem JSON with language-package results | Use `--scanners vuln --pkg-types library` |
+| `--trivy` | Trivy schema 2 filesystem or repository JSON with language-package results | Use `--scanners vuln --pkg-types library` |
 | `--trivy-image` | Trivy schema 2 `container_image` JSON | Requires one manifest digest in `Metadata.RepoDigests` |
 | `--gitleaks` | Gitleaks v8 JSON array | Secret values, matches and commit metadata are discarded |
 | `--checkov` | Checkov JSON block or array of framework blocks | Imports failed checks and [coverage by framework](coverage.md#checkov-framework-coverage); parsing errors mark the input partial |
@@ -156,7 +156,7 @@ If a supplied trace is malformed, refers outside the checkout, or lacks a source
 
 ## Pinch parsers
 
-Install `python -m pip install '.[pinch]'` from the trusted scanner checkout. PostgreSQL parsing uses SQLFluff 4.2.0. For Mojo, pass the absolute path to a compiled trusted grammar with `--mojo-grammar`. CI builds commit `99fe918e69f087f910ef3b11eba31eb0d7e54edf` of HerringtonDarkholme/tree-sitter-mojo and uses py-tree-sitter 0.25.2. Keep the library outside the scanned snapshot. Without the parser or the grammar, eligible files are skipped and reported once per check as a `container_coverage` scope (`sql`, `mojo`, `templates`) with reason `parser_not_installed`; the exit status is unchanged. Unsupported syntax gives exit 2, as does `--mojo-grammar` without the Tree-sitter binding.
+Install `python -m pip install '.[pinch]'` from the trusted scanner checkout. PostgreSQL parsing uses SQLFluff 4.2.0. For Mojo, pass the absolute path to a compiled trusted grammar with `--mojo-grammar`. CI builds commit `99fe918e69f087f910ef3b11eba31eb0d7e54edf` of HerringtonDarkholme/tree-sitter-mojo and uses py-tree-sitter 0.25.2. Keep the library outside the scanned snapshot. Without the parser or the grammar, eligible files are skipped and reported once per check as a `container_coverage` scope (`sql`, `mojo`, `templates`) with reason `parser_not_installed`, or `grammar_not_supplied` for Mojo without `--mojo-grammar`; the exit status is unchanged. Unsupported syntax gives exit 2, as do `--mojo-grammar` without the Tree-sitter binding and an installed parser that fails to import.
 
 ```sh
 cc -O2 -fPIC -Isrc -c src/parser.c -o parser.o
