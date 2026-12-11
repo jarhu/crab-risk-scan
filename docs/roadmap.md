@@ -6,7 +6,7 @@ The [original phases 1–4](https://github.com/jarhu/crab-risk-scan/blob/c9aee35
 
 ## Next release
 
-The proposed next release is **v0.4.0**, not another v0.3.x patch. See the [release preparation and acceptance ledger](release-0.4.0.md) for proposed milestones, release scope and blocking checks. This is a candidate plan, not a publication or qualification claim.
+The next planned release is **v0.4.0**. See the [release preparation and acceptance ledger](release-0.4.0.md) for active milestones, release scope and blocking checks. Qualification and publication are pending.
 
 ## CLI migration
 

@@ -2,18 +2,20 @@
 
 **Proposed candidate; NOT qualified or published.** Last release v0.3.2 (2026-12-06). Analysis snapshot 2026-12-12: [main b002093](https://github.com/jarhu/crab-risk-scan/commit/b002093fcd52d6978a9d5b2b3822ccb1b1eef2bf). [Compare v0.3.2 with main](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...main). Refresh against the final candidate SHA.
 
-## Release decision and proposed milestones
+## Release decision and milestones
 
-Release v0.4.0 rather than v0.3.3–v0.3.5: substantial new functionality and changed operational/report behavior warrant a minor release. Preserve published tags and historical verification records. This is not a 1.0 compatibility commitment.
+The next release after v0.3.2 is planned as v0.4.0. New features and changes to reporting and operations warrant a minor release. Preserve published tags and historical verification records. The project makes no 1.0 compatibility commitment.
 
-| Milestone | Current | Proposed |
+| Active milestone | Scope | Source of open work |
 | --- | --- | --- |
-| [#12](https://github.com/jarhu/crab-risk-scan/milestone/12) | v0.3.3 | v0.4.0 — Feature release and security qualification |
-| [#13](https://github.com/jarhu/crab-risk-scan/milestone/13) | v0.3.4 | v0.4.1 — Scan correctness and coverage |
-| [#10](https://github.com/jarhu/crab-risk-scan/milestone/10) | v0.3.5 | v0.4.2 — Server, WebUI and CI reliability |
-| [#11](https://github.com/jarhu/crab-risk-scan/milestone/11) | v0.4.0 | v0.5.0 — Detection, policy and operational enhancements |
+| [v0.4.0](https://github.com/jarhu/crab-risk-scan/milestone/11) | Feature release and security qualification | [v0.3.3](https://github.com/jarhu/crab-risk-scan/milestone/12) |
+| [v0.4.1](https://github.com/jarhu/crab-risk-scan/milestone/15) | Scan correctness and coverage | [v0.3.4](https://github.com/jarhu/crab-risk-scan/milestone/13) |
+| [v0.4.2](https://github.com/jarhu/crab-risk-scan/milestone/16) | Server, WebUI and CI reliability | [v0.3.5](https://github.com/jarhu/crab-risk-scan/milestone/10) |
+| [v0.5.0](https://github.com/jarhu/crab-risk-scan/milestone/14) | Detection, policy and operational enhancements | Enhancements previously assigned to v0.4.0 |
 
-Rename #11 first; preserve IDs and closed issues. Move only open issues whose release target changes. This is a proposal, not a claim that milestones have been renamed. Keep thematic milestones #2–#7 and #9; reconcile #4 (issue search and milestone counters disagree), #6 and #7 (zero open issues) before closing. Verify #86 and #88 against merged implementations and acceptance criteria. Leave #90 and #93 open until corresponding PRs are reviewed and merged. #100 is not by itself a release gate unless it finds an unacceptable risk. #1 and #8 are historical.
+The v0.4.0 milestone now tracks [release qualification](https://github.com/jarhu/crab-risk-scan/issues/253). The v0.3.3, v0.3.4 and v0.3.5 milestones were closed after their open work moved. Closed issues retained their original milestones.
+
+Keep thematic milestones #2–#7 and #9; reconcile #4 (issue search and milestone counters disagree), #6 and #7 (zero open issues) before closing. Verify #86 and #88 against merged implementations and acceptance criteria. Leave #90 and #93 open until corresponding PRs are reviewed and merged. #100 is not by itself a release gate unless it finds an unacceptable risk. #1 and #8 are historical.
 
 ## Draft release notes (verify at final SHA)
 
