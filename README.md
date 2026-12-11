@@ -111,7 +111,7 @@ The command prints `1`.
    {
     "fingerprint": "1fa5a64d0eca8a0447b10388e384d006823f4c3cf7d7ac18972a325287c5e633",
     "producer": "crab",
-    "producer_version": "0.3.2",
+    "producer_version": "0.4.0",
     "rule_pack": "pinch-v1",
     "module": "Claws",
     "category": "sast",

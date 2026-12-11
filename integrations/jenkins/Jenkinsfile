@@ -29,7 +29,7 @@ pipeline {
     }
 
     environment {
-        CRAB_IMAGE = 'ghcr.io/jarhu/crab-risk-scan:0.3.2'
+        CRAB_IMAGE = 'ghcr.io/jarhu/crab-risk-scan:0.4.0'
         CRAB_SCAN_PATH = '.'
         CRAB_ENGINES = 'auto'
         CRAB_RESULTS = 'crab-results'

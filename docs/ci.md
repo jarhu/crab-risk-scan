@@ -343,7 +343,7 @@ jobs:
           path: ${{ runner.temp }}/crab-cache
           key: crab-db-${{ github.run_id }}
           restore-keys: crab-db-
-      - uses: jarhu/crab-risk-scan/integrations/github-actions@v0.3.2
+      - uses: jarhu/crab-risk-scan/integrations/github-actions@v0.4.0
         with:
           policy: .crab/policy.json
           exceptions: .crab/exceptions.json
@@ -368,7 +368,7 @@ jobs:
 | `artifact-name` | `crab-results` | Workflow artifact. Empty disables it. |
 | `server-url`, `project`, `token`, `require-upload` | none | Connected mode |
 | `credential-key` | none | `CRAB_CREDENTIAL_KEY` for the scan. Pass it from a secret. When set, it is passed to the scanner container by name, in standalone and connected mode. |
-| `image`, `image-tag` | `ghcr.io/jarhu/crab-risk-scan`, `0.3.2` (the release version) | Scanner image. `image-tag` accepts `TAG` or `TAG@sha256:DIGEST`. |
+| `image`, `image-tag` | `ghcr.io/jarhu/crab-risk-scan`, `0.4.0` (the release version) | Scanner image. `image-tag` accepts `TAG` or `TAG@sha256:DIGEST`. |
 | `args` | none | Extra `ci` arguments, split on spaces |
 | `network-policy` | none | Absolute path of a [network policy](network.md) on the runner, outside the workspace. It is mounted read-only as the system policy for the database update and the scan. |
 
@@ -384,7 +384,7 @@ Include `integrations/gitlab-ci/crab.gitlab-ci.yml` and override its variables.
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/jarhu/crab-risk-scan/v0.3.2/integrations/gitlab-ci/crab.gitlab-ci.yml
+  - remote: https://raw.githubusercontent.com/jarhu/crab-risk-scan/v0.4.0/integrations/gitlab-ci/crab.gitlab-ci.yml
 variables:
   CRAB_POLICY: .crab/policy.json
   CRAB_EXCEPTIONS: .crab/exceptions.json
@@ -419,7 +419,7 @@ resources:
     - repository: crab
       type: github
       name: jarhu/crab-risk-scan
-      ref: refs/tags/v0.3.2
+      ref: refs/tags/v0.4.0
       endpoint: github-connection
 steps:
   - checkout: self
@@ -452,7 +452,7 @@ The scan step publishes `report.sarif` as the `CodeAnalysisLogs` build artifact,
 ```yaml
 repos:
   - repo: https://github.com/jarhu/crab-risk-scan
-    rev: v0.3.2
+    rev: v0.4.0
     hooks:
       - id: crab-risk-scan-docker
         args: [., --fail-on, high]
