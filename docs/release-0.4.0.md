@@ -37,7 +37,7 @@ Reproduce and resolve, or explicitly disposition with evidence, owner and mitiga
 | Authentication, secrets and filesystem isolation | #111, #126, #197, #198, PR #246, #93 / PR #249 |
 | Incorrect resolved findings, false clean reports or gates | #195, #137, #110, #150, #130; assess #125, #127, #131, #134, #148, #151, #152, #140 for silent missing coverage |
 | Common scan failures and version-dependent diagnostics | #108, #235, #236; assess #142 |
-| Delivery / CI usability | #120, #121, #122; assess #138 and #139 for misleading evidence |
+| Delivery / CI usability | #120, #121, #122, [#260](https://github.com/jarhu/crab-risk-scan/issues/260). Assess #138 and #139 for misleading evidence. |
 | Test environment | #200: verify non-root behavior and document root-only skips |
 | Remote features | Verify provider consent, network isolation and original finding preservation. Review actual #226 changes and test real ChatGPT sign-in, scope, model discovery, synthetic inference, renewal, quota denial and sign-out. Verify supported platforms, credential storage, JWT verification and documented limitations. If unavailable, decide on disabling unsupported behavior or explicitly marking experimental scope. No automatic metered fallback. |
 
@@ -50,13 +50,21 @@ Defer ordinary UX and feature enhancements to v0.4.1, v0.4.2 or v0.5.0 after tri
 - Review network/engine trust settings and operator-controlled provider configuration. Use synthetic data for smoke tests.
 - Versioned CI integrations and WebUI package metadata must match package version. Historical guide transcripts are not evidence of v0.4.0 qualification.
 
+## Publication rehearsal for #260
+
+The [v0.3.1](https://github.com/jarhu/crab-risk-scan/actions/runs/47667980106) and [v0.3.2](https://github.com/jarhu/crab-risk-scan/actions/runs/47687566322/attempts/1) uploads succeeded. The immediate PyPI lookup returned 404 and blocked both image promotions. On 12 December the four public files matched the original build hashes. Both 0.3.2 image indexes resolved by digest, but neither version tag resolved.
+
+The [v0.4.0 rehearsal](https://github.com/jarhu/crab-risk-scan/actions/runs/48897787367) failed because the data-handling test required historical references to match the new version. The corrected example builds the scanner from the same commit as the action. Local tests with the 0.4.0 wheel and sdist recovered from a missing release, a partial listing, a delayed wheel and an interrupted sdist download. The workflow’s Docker command wrote each of the six tags (`0.4.0`, `0.4` and `latest` for scanner and server) exactly once in a local registry with synthetic multi-architecture indexes. All six resolved to the expected digests. Public verification remains pending.
+
 ## Release acceptance (unchecked)
 
 - [ ] Resolve or explicitly disposition release blockers; record owner, rationale and evidence against final main.
 - [ ] Review exact candidate SHA; full suite, CodeQL, dependency/security review, WebUI typecheck/tests/build, offline scanner and server smoke (SQLite/PostgreSQL), both Linux architectures; Windows/macOS relevant paths and Python 3.11+.
 - [ ] Rehearse Release on release/v0.4.0 without a tag; repeat on final main SHA if different. Record run URLs and evidence; wheel from sdist, pip check, engine lock, image tests, offline import, integrations.
 - [ ] Verify release/pypi environment reviewers, v* tag restrictions, bypass permissions and PyPI trusted publisher with authenticated maintainer procedure in docs/ci.md; confirm package visibility.
+- [ ] Record the disposition of the 0.3.x runs before tagging. Resolve older approvals first so an old promotion cannot roll back `latest`. Arrange reviewers for staging, PyPI, image promotion and evidence.
 - [ ] Review final notes, upgrade/rollback and limitations; approve exact SHA and only then create v0.4.0 tag on main. Never create release manually.
 - [ ] Confirm public PyPI wheel/sdist hashes, staged/published multi-arch image indexes/digests, public release assets and attestations. Archive workflow evidence; mark qualified only after evidence job succeeds.
+- [ ] Before recommending the template defaults, record successful `verify-pypi`, `images`, both `verify-published` jobs and `evidence` from the same run. Confirm anonymous resolution of `ghcr.io/jarhu/crab-risk-scan:0.4.0` and `ghcr.io/jarhu/crab-risk-scan-server:0.4.0` to the manifest digests.
 
 Follow [release settings](ci.md#release-settings). No release tag, registry promotion or PyPI publication is authorized by this draft.
