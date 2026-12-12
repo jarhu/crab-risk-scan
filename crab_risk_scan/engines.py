@@ -993,7 +993,7 @@ REGISTRY = {
                       lambda files, options: checkov_frameworks(files, online=not options.offline)),
     "shellcheck": Engine("shellcheck", "shellcheck", "shellcheck", "crab-shellcheck-v2", build_shellcheck,
                          exit_shellcheck, lambda files, options: bool(_shellcheck_files(files))),
-    "psscriptanalyzer": Engine("psscriptanalyzer", "psscriptanalyzer", "psscriptanalyzer", "crab-pssa-v1",
+    "psscriptanalyzer": Engine("psscriptanalyzer", "psscriptanalyzer", "psscriptanalyzer", "crab-pssa-v2",
                                build_psscriptanalyzer, exit_zero,
                                lambda files, options: bool(_powershell_files(files)), env_psscriptanalyzer,
                                {PSSA_POLICY_EXIT: "execution_policy"}),
