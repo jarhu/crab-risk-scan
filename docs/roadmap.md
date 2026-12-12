@@ -6,6 +6,8 @@ The [original phases 1–4](https://github.com/jarhu/crab-risk-scan/blob/c9aee35
 
 ## CLI migration
 
+PowerShell engine scans now record `crab-pssa-v2` ([#125](https://github.com/jarhu/crab-risk-scan/issues/125), [#126](https://github.com/jarhu/crab-risk-scan/issues/126), [#127](https://github.com/jarhu/crab-risk-scan/issues/127)). The [exporter](integrations.md#powershell-inputs) treats brackets literally, skips links and includes findings suppressed by `SuppressMessageAttribute`. A previously clean scan can now fail its policy. When comparing against `crab-pssa-v1`, missing findings are `unverified` because file selection changed. Generate a new baseline with the updated scanner to compare like-for-like coverage. The saved report format is unchanged.
+
 `scan` and `ci` now reject a missing target, a file or a symbolic link to a directory before scanning ([#137](https://github.com/jarhu/crab-risk-scan/issues/137)). Pass the real directory path. Both commands exit 2 with a diagnostic on stderr and write no reports or run record. Scripts that previously checked for `expected_directory` in a report should check the exit status before opening any output files.
 
 Symbolic link loops in the scan target or `--cache-dir` now produce the same one-line error and exit 2 across supported Python versions, even with `--engines none` ([#236](https://github.com/jarhu/crab-risk-scan/issues/236)). A missing cache directory is still allowed. If an engine refuses to run because the temporary directory is inside the scan target, both commands now exit 2 and `ci` records `EngineError` in `crab-run.json` ([#235](https://github.com/jarhu/crab-risk-scan/issues/235)).

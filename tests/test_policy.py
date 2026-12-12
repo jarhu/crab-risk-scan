@@ -297,6 +297,21 @@ class EvaluationTests(unittest.TestCase):
         comparison = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]
         self.assertEqual([f["rule"] for f in comparison["fixed"] if f["producer"] == "shellcheck"], ["SC2086"])
 
+    def test_pssa_does_not_close_findings_from_the_old_recursive_walk(self):
+        producer = "psscriptanalyzer"
+        rule = "PSAvoidUsingInvokeExpression"
+        (self.root / "example.ps1").write_text("Invoke-Expression $x\n")
+        rows = [{"RuleName": rule, "ScriptPath": "example.ps1", "Severity": "Warning",
+                 "Extent": {"StartLineNumber": 1, "EndLineNumber": 1, "StartColumnNumber": 1, "EndColumnNumber": 21}}]
+        old = {"origin": "engine", "status": "complete", "version": "1.24.0", "rule_pack": "crab-pssa-v1"}
+        self.inputs = [(producer, self.save("ps.json", rows), old)]
+        base = self.save("base.json", self.run_collect(repository=REPOSITORY))
+        current = dict(old, rule_pack=engines.REGISTRY[producer].rule_pack)
+        self.inputs = [(producer, self.save("ps.json", []), current)]
+        comparison = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]
+        self.assertEqual([f["rule"] for f in comparison["unverified"] if f["producer"] == producer], [rule])
+        self.assertFalse([f for f in comparison["fixed"] if f["producer"] == producer])
+
     def test_checkov_fix_requires_evidence_for_the_same_framework(self):
         def block(framework, failed):
             return {"check_type": framework, "results": {"failed_checks": failed},
