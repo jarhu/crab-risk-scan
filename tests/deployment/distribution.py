@@ -12,17 +12,18 @@ import tarfile
 import tempfile
 import time
 from email.parser import BytesParser
+from http.client import IncompleteRead
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "crab_risk_scan"
 PROJECT = "crab-risk-scan"
-# PyPI's JSON API can answer 404 or list only some files for minutes after an upload. Wait about 9 minutes in
-# total before treating the release as absent or incomplete; a differing hash never waits.
+# Share about nine minutes of backoff across the JSON API and both file downloads.
 PUBLISH_DELAYS = (5, 10, 20, 30, 45, 60, 60, 60, 60, 60, 60, 60)
+TRANSIENT_READ_ERRORS = (TimeoutError, ConnectionError, IncompleteRead)
 
 
 def require(condition, message):
@@ -35,21 +36,54 @@ def sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def published(version, hashes, directory, urls, *, allow_partial=False, delays=()):
-    for delay in (*delays, None):
+def retry(delays, reason):
+    delay = next(delays, None)
+    if delay is None:
+        raise ValueError(reason) from None
+    print(f"{reason}. Retrying in {delay}s.", file=sys.stderr, flush=True)
+    time.sleep(delay)
+
+
+def fetch_pypi(url, delays, stream=None):
+    """Return metadata bytes (None for a missing release) or stream one listed file."""
+    source = "PyPI metadata" if stream is None else "PyPI download"
+    while True:
         try:
-            response = urlopen(f"https://pypi.org/pypi/{PROJECT}/{version}/json", timeout=60)
+            with urlopen(url, timeout=60) as response:
+                if stream is None:
+                    return response.read()
+                # Discard any prefix left by an interrupted read.
+                stream.seek(0)
+                stream.truncate()
+                shutil.copyfileobj(response, stream)
+                # HTTPResponse.read(size) can signal EOF without raising for a short Content-Length.
+                if remaining := getattr(response, "length", None):
+                    raise IncompleteRead(b"", remaining)
+                return
         except HTTPError as exc:
             exc.close()
-            if exc.code != 404:
+            if exc.code == 404 and stream is None:
+                return None
+            if exc.code not in (404, 408, 429, 500, 502, 503, 504):
                 raise
+            retry(delays, f"{source} returned HTTP {exc.code}")
+        except (URLError, *TRANSIENT_READ_ERRORS) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            if not isinstance(cause, TRANSIENT_READ_ERRORS):
+                raise
+            retry(delays, f"{source} failed with {type(cause).__name__}")
+
+
+def published(version, hashes, directory, urls, *, allow_partial=False, delays=()):
+    delays = iter(() if allow_partial else delays)
+    while True:
+        metadata = fetch_pypi(f"https://pypi.org/pypi/{PROJECT}/{version}/json", delays)
+        if metadata is None:
             if allow_partial:
                 return
-            require(delay is not None, f"PyPI has no release {version}")
-            time.sleep(delay)
+            retry(delays, f"PyPI has no release {version}")
             continue
-        with response:
-            release = json.load(response)
+        release = json.loads(metadata)
         require(release["info"]["version"] == version and release["info"]["name"] == PROJECT,
                 "PyPI returned a different project or version")
         names = [item["filename"] for item in release["urls"]]
@@ -57,15 +91,15 @@ def published(version, hashes, directory, urls, *, allow_partial=False, delays=(
         for item in release["urls"]:
             require(not item["yanked"] and item["digests"]["sha256"] == hashes[item["filename"]],
                     f"PyPI file yanked or SHA-256 differs from build: {item['filename']}")
+            require(item["url"].startswith("https://files.pythonhosted.org/"),
+                    f"not a public PyPI download: {item['filename']}")
         if allow_partial or set(names) == hashes.keys():
             break
-        require(delay is not None, "PyPI release is incomplete")
-        time.sleep(delay)
+        retry(delays, "PyPI release is incomplete")
     for item in release["urls"]:
         name, url = item["filename"], item["url"]
-        require(url.startswith("https://files.pythonhosted.org/"), f"not a public PyPI download: {url}")
-        with urlopen(url, timeout=60) as response, (directory / name).open("xb") as stream:
-            shutil.copyfileobj(response, stream)
+        with (directory / name).open("xb") as stream:
+            fetch_pypi(url, delays, stream)
         require(sha256(directory / name) == hashes[name], f"downloaded SHA-256 differs from build: {name}")
         urls[name] = url
 
