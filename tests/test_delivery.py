@@ -163,12 +163,20 @@ class VersionReferenceTests(unittest.TestCase):
                 self.assertEqual(ref, __version__, path.name)
             self.assertTrue(tags or refs or __version__ in text, f"{path.name} does not reference the version")
 
-    def test_action_image_tag_defaults_to_the_version(self):
-        text = read(TEMPLATES[1])
-        default = re.search(r"^  image-tag:\n(?:    .*\n)*?    default: \"?([^\"\n]*)\"?$", text, re.MULTILINE)
-        self.assertIsNotNone(default)
-        self.assertEqual(default.group(1), __version__)
-        self.assertNotIn("action_ref", text)
+    def test_all_template_defaults_select_the_scanner_version_tag(self):
+        import yaml
+
+        azure, action, gitlab, jenkins, hooks = map(read, TEMPLATES)
+        expected = f"ghcr.io/jarhu/crab-risk-scan:{__version__}"
+        inputs = yaml.safe_load(action)["inputs"]
+        self.assertEqual(f"{inputs['image']['default']}:{inputs['image-tag']['default']}", expected)
+        self.assertNotIn("action_ref", action)
+        parameters = {param["name"]: param for param in yaml.safe_load(azure)["parameters"]}
+        self.assertEqual(parameters["image"]["default"], expected)
+        self.assertEqual(yaml.safe_load(gitlab)["variables"]["CRAB_IMAGE"], expected)
+        self.assertEqual(re.findall(r"(?m)^\s*CRAB_IMAGE\s*=\s*'([^']+)'", jenkins), [expected])
+        hook = next(h for h in yaml.safe_load(hooks) if h["id"] == "crab-risk-scan-docker")
+        self.assertEqual(hook["entry"].split()[0], expected)
 
 
 class ActionShellTests(unittest.TestCase):
@@ -816,10 +824,30 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertTrue({"build", "suite", "deployment", "controls", "public"} <= set(needs[1].split(", ")), job)
         # Publishing waits until both staged indexes resolve without credentials.
         public = job_section(text, "public")
-        self.assertIn('imagetools inspect --raw "$ref"', public)
+        self.assertIn("release_evidence.py check-images refs --mode staged", public)
         self.assertNotIn("login-action", public)
         self.assertNotIn("packages:", public)
 
+    def test_public_read_failures_can_resume_without_repeating_writes(self):
+        import yaml
+
+        jobs = yaml.safe_load(read(ROOT / ".github/workflows/release.yml"))["jobs"]
+        pypi = jobs["pypi"]
+        self.assertIn("--preflight", str(pypi["steps"]))
+        self.assertTrue(pypi["steps"][-1]["with"]["skip-existing"])
+        self.assertNotIn("--published", str(pypi["steps"]))
+        verify = jobs["verify-pypi"]
+        self.assertEqual(verify["needs"], "pypi")
+        self.assertNotIn("environment", verify)
+        self.assertEqual(verify["permissions"], {"contents": "read"})
+        self.assertIn('distribution.py dist "$RUNNER_TEMP/confirmed" --published', verify["steps"][-1]["run"])
+        self.assertIn("verify-pypi", jobs["images"]["needs"])
+        self.assertNotIn("imagetools inspect", str(jobs["images"]["steps"]))
+        published = jobs["verify-published"]
+        self.assertIn("images", published["needs"])
+        self.assertNotIn("login-action", str(published["steps"]))
+        self.assertIn("--mode promoted", str(published["steps"]))
+        self.assertIn("--mode version", str(jobs["evidence"]["steps"]))
 
     def test_wheel_and_sdist_are_attested_before_upload_without_build_steps(self):
         text = read(ROOT / ".github" / "workflows" / "release.yml")
@@ -849,6 +877,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         order = ["-F draft=true", "--complete", "-F draft=false", "release_evidence.py verify"]
         positions = [evidence.index(marker) for marker in order]
         self.assertEqual(positions, sorted(positions))
+        self.assertIn("--retry-all-errors", evidence[evidence.index("-F draft=false"):])
         self.assertIn("name: release-evidence-${{ github.run_attempt }}", evidence)
 
     def test_documented_verification_pins_the_source_identity(self):
