@@ -369,16 +369,52 @@ class DiscoveryTests(Folder):
                 path.unlink()
 
     def test_native_final_user_evidence(self):
+        unknown, inherited = ["dockerfile_user_unknown"], ["dockerfile_user_inherited"]
         for commands, outcome in (("USER root", "root"), ("USER 0:1000", "root"), ("USER 00", "root"),
-                                  ("USER root\nUSER 1000:0", "clean"), ("USER root\nFROM base:2", "unknown"),
-                                  ("USER root\nFROM base:2\nUSER app", "clean"),
+                                  ("USER root\nUSER 1000:0", "clean"), ("RUN true", "inherited"),
+                                  ("USER root\nFROM base:2", "inherited"),
+                                  ("USER app\nFROM base:2 AS final", "inherited"),
+                                  ("USER root\nFROM base:2\nUSER app", "clean"), ("ONBUILD USER root", "inherited"),
+                                  ("RUN echo \\\n USER root", "inherited"), ("RUN\\\n true", "inherited"),
                                   ("USER root\nUSER ${RUNTIME_USER}", "unknown"),
-                                  ("RUN echo \\\n USER root", "unknown"),
+                                  ("USER ${RUNTIME_USER}\nUSER app", "clean"),
+                                  ("USER", "unknown"), ("USER app # note", "unknown"), ("USER \\\n app", "unknown"),
+                                  # BuildKit joins the lines first: each of these can be USER root.
+                                  ("USER\\\n root", "unknown"), ("US\\\nER root", "unknown"),
+                                  ("\\\nUSER root", "unknown"), ("USER 1000\nUS\\\nER root", "unknown"),
+                                  # ... unless a later USER or FROM settles it.
+                                  ("US\\\nER root\nUSER 1000", "clean"), ("FR\\\nOM base:2\nUSER app", "clean"),
+                                  ("US\\\nER root\nFROM base:2", "inherited"),
+                                  ("FROM", "unknown"), ("FROM \\\n base:2", "unknown"), ("FROM\nUSER app", "clean"),
+                                  ("FROM base:2 \\\n AS final", "inherited"),
                                   ("RUN <<EOF\nUSER root\nEOF", "unknown")):
             with self.subTest(commands=commands):
                 hits, reasons = rules.inspect_dockerfile("FROM base:1\n" + commands)
                 self.assertEqual([(h.rule, h.line) for h in hits], [("CRAB-CTR-001", 2)] if outcome == "root" else [])
-                self.assertEqual(reasons, ["dockerfile_user_unknown"] if outcome == "unknown" else [])
+                self.assertEqual(reasons, {"unknown": unknown, "inherited": inherited}.get(outcome, []))
+
+        def root(line):
+            return [("CRAB-CTR-001", line)], []
+
+        for source, expected in (
+                ("", ([], unknown)), ("# escape=`\n# only comments\n", ([], unknown)), ("USER root\n", ([], unknown)),
+                ("# escape=`\nFROM base:1\nUS`\nER root\n", ([], unknown)),
+                ("# syntax=docker/dockerfile:1\n# escape=`\nFROM base:1\nRUN echo `\n USER root\n", ([], inherited)),
+                # BuildKit trims Unicode spaces around the `#` of a directive, but not every Python whitespace.
+                ("#\u00a0escape =\t`\nFROM base:1\nENV MARK=\\\nUSER root\n", root(4)),
+                ("\x1c# escape=`\nFROM base:1\nRUN echo `\nUSER root\n", root(4)),
+                ("FROM base:1\r\nUSER root\r\nFROM base:2\r\n", ([], inherited)),
+                # An escaped escape character does not continue the line.
+                ("FROM base:1\nENV DIR=C:\\\\\nUSER root\n", root(3)),
+                ("# escape=`\nFROM base:1\nENV MARK=``\nUSER root\n", root(4)),
+                # Parser directives count only before any other line, even an empty line or a comment.
+                ("# note\n# escape=`\nFROM base:1\nENV MARK=`\nUSER root\n", root(5)),
+                ("\n# escape=`\nFROM base:1\nRUN echo `\nUSER root\n", root(5)),
+                ("ARG A\n# escape=`\nFROM base:1\nRUN echo `\nUSER root\n", root(5)),
+                ("FROM base:1\n# escape=`\nRUN echo `\nUSER root\n", root(4))):
+            with self.subTest(source=source):
+                hits, reasons = rules.inspect_dockerfile(source)
+                self.assertEqual(([(h.rule, h.line) for h in hits], reasons), expected)
 
     def test_truncated_inventory_fails_the_scan_and_gate(self):
         from crab_risk_scan.pipeline import execute

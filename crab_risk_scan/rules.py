@@ -37,37 +37,70 @@ def is_dockerfile(path):
         name.endswith((".dockerignore", ".Dockerignore")))
 
 
+USER_UNKNOWN = "dockerfile_user_unknown"
+# A final stage without USER runs as its base image's user, which CRAB does not resolve. Unlike USER_UNKNOWN, it
+# leaves the scope partial but is neither an error nor a coverage gap: every instruction was read.
+USER_INHERITED = "dockerfile_user_inherited"
+# Go's unicode.IsSpace: what BuildKit trims before and after the `#` of a parser directive.
+GO_SPACE = ("\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+            "\u2028\u2029\u202f\u205f\u3000")
+# A parser directive after its `#`, with Go's `\s`. BuildKit reads directives only before any other line, even an
+# empty line or a comment.
+DIRECTIVE = re.compile(r"([A-Za-z][A-Za-z0-9]*)[\t\n\f\r ]*=[\t\n\f\r ]*(.+?)[\t\n\f\r ]*")
+
+
 def inspect_dockerfile(source):
-    """Assess explicit final-stage USER only. Never resolve a base image or a build argument."""
-    user = None
+    """Assess explicit final-stage USER only. Never resolve a base image or a build argument.
+
+    Lines, comments, the escape directive and continuations are read as BuildKit reads them. USER_INHERITED when
+    the final stage has no USER instruction. USER_UNKNOWN when CRAB cannot tell: no FROM, a final USER or FROM it
+    cannot read, a keyword split across lines that may be FROM or USER and that no later FROM or USER settles, or
+    any heredoc."""
+    user = None  # None: the final stage has no USER; False: its user cannot be read.
     escape = "\\"
+    directives = True
     continued = False
     stage = False
-    for line, raw in enumerate(source.splitlines(), 1):
+    for line, raw in enumerate(source.split("\n"), 1):
+        raw = raw.rstrip("\r")
         instruction = raw.strip()
+        if directives:
+            text = raw.lstrip(GO_SPACE)
+            directive = text.startswith("#") and DIRECTIVE.fullmatch(text[1:].lstrip(GO_SPACE))
+            if directive and directive[1].lower() in ("escape", "syntax", "check"):
+                if directive[1].lower() == "escape" and directive[2] == "`":
+                    escape = "`"
+                continue
+            directives = False
         if not instruction or instruction.startswith("#"):
-            if not stage and re.fullmatch(r"#\s*escape\s*=\s*`", instruction, re.I):
-                escape = "`"
             continue
-        was_continued, continued = continued, instruction.endswith(escape)
+        tail = raw.rstrip(" \t")
+        # The escape character at the end continues the line unless another escape character escapes it.
+        was_continued, continued = continued, tail.endswith(escape) and tail[-2:-1] != escape
         if "<<" in instruction:
             # A heredoc body can contain text that looks like top-level FROM/USER.
-            return [], ["dockerfile_user_unknown"]
+            return [], [USER_UNKNOWN]
         if was_continued:
             continue
         parts = instruction.split(None, 1)
         keyword = parts[0].upper()
-        if keyword == "FROM":
+        if continued and len(parts) == 1 and ("FROM".startswith(keyword[:-1]) or "USER".startswith(keyword[:-1])):
+            # BuildKit joins the lines before it reads the keyword, so this may be FROM or USER.
+            user = False
+        elif keyword == "FROM":
             stage = True
-            user = None
+            # Without an image on this line, CRAB cannot tell that the stage inherits a base image's user.
+            user = None if len(parts) == 2 and parts[1] != escape else False
         elif keyword == "USER" and stage:
-            user = None
+            user = False
             if not continued and len(parts) == 2:
                 identity = parts[1].partition(":")[0]
                 if re.fullmatch(r"[A-Za-z0-9_.-]+(?::[A-Za-z0-9_.-]+)?", parts[1]):
                     user = line, identity
+    if not stage or user is False:
+        return [], [USER_UNKNOWN]
     if user is None:
-        return [], ["dockerfile_user_unknown"]
+        return [], [USER_INHERITED]
     if user[1] == "root" or re.fullmatch("0+", user[1]):
         return [Hit("CRAB-CTR-001", user[0], "medium",
                     "Final stage explicitly selects root. Review whether a non-root USER is sufficient.")], []

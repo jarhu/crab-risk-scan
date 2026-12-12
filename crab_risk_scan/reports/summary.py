@@ -352,7 +352,8 @@ def builtin_gap(scope):
 
 def builtin_gaps(report):
     scopes = list(report.get("parser_coverage", {}).items())
-    # Compose without PyYAML is skipped like a parser family; other container scopes report errors instead.
+    # Compose without PyYAML is skipped like a parser family; other container scopes report errors instead. A
+    # Dockerfile whose final stage inherits its user is partial without an error, and deliberately not a gap.
     compose = report.get("container_coverage", {}).get("compose")
     if compose and "parser_not_installed" in compose["reasons"]:
         scopes.append(("compose", compose))

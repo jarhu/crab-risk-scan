@@ -191,6 +191,35 @@ class ScanTests(unittest.TestCase):
         head = self.run_without_parsers(0, "--engines", "none", *repo, "--new-since", str(base_path))
         self.assertFalse(head["comparison"]["fixed"])
 
+    def test_inherited_user_keeps_coverage_complete_but_cannot_verify_a_root_fix(self):
+        # Issue #108: partial coverage without an error or a coverage gap, but the base image's user can be root.
+        from crab_risk_scan.reports import sarif, summary
+
+        repo = ("--repository", "https://example.invalid/repo")
+        (self.root / "Dockerfile").write_text("FROM base\nUSER root\n")
+        (self.root / "client.py").write_text("import ssl\nssl._create_unverified_context()\n")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        base_path, head_path = Path(outside.name) / "base.json", Path(outside.name) / "head.json"
+        base_path.write_text(json.dumps(self.run_scan(1, *repo)))
+        (self.root / "Dockerfile").write_text("FROM base\n")
+        (self.root / "client.py").write_text("import ssl\nssl.create_default_context()\n")
+        head = self.run_scan(0, *repo, "--new-since", str(base_path))
+        self.assertEqual(head["errors"], [])
+        self.assertEqual(head["container_coverage"]["dockerfile"]["status"], "partial")
+        self.assertTrue(summary.posture(head)["coverage_complete"])
+        self.assertEqual(sarif.notifications(head), [])
+        comparison = head["comparison"]
+        self.assertEqual(([f["rule"] for f in comparison["fixed"]], [f["rule"] for f in comparison["unverified"]]),
+                         (["CRAB-PY-001"], ["CRAB-CTR-001"]))
+        head_path.write_text(json.dumps(head))
+        gate = subprocess.run([sys.executable, "-m", "crab_risk_scan", "gate", str(head_path), "--new-since",
+                               str(base_path)], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        (self.root / "Dockerfile").write_text("FROM base\nUSER app\n")
+        fixed = self.run_scan(0, *repo, "--new-since", str(base_path))["comparison"]["fixed"]
+        self.assertEqual(sorted(f["rule"] for f in fixed), ["CRAB-CTR-001", "CRAB-PY-001"])
+
     @unittest.skipUnless(importlib.util.find_spec("sqlfluff"), "requires the pinch extra")
     def test_partly_parsed_sql_blocks_fixed_comparison(self):
         # SQLFluff absorbs the GRANT after the PRAGMA: its absence is not evidence of a fix.
