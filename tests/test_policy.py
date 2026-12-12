@@ -342,12 +342,14 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(comparison["fixed"])
         self.assertEqual([f["rule"] for f in comparison["unverified"]], ["CVE-2099-0001"])
 
-        # A second spelling of the clean source cannot stand in for the missing lockfile.
-        self.save("osv.json", {"results": [source("./tools/package-lock.json", "2.0.0"), clean]})
-        head = self.run_collect(new_since=base, repository=REPOSITORY)
-        self.assertEqual(head["imports"][0]["targets"], 1)
-        self.assertFalse(head["comparison"]["fixed"])
-        self.assertEqual([f["rule"] for f in head["comparison"]["unverified"]], ["CVE-2099-0001"])
+        # Neither an unversioned package nor a duplicate of the clean source proves a fix.
+        for replacement in (source("package-lock.json", ""), source("./tools/package-lock.json", "2.0.0")):
+            with self.subTest(replacement=replacement):
+                self.save("osv.json", {"results": [replacement, clean]})
+                head = self.run_collect(new_since=base, repository=REPOSITORY)
+                self.assertEqual(head["imports"][0]["targets"], 1)
+                self.assertFalse(head["comparison"]["fixed"])
+                self.assertEqual([f["rule"] for f in head["comparison"]["unverified"]], ["CVE-2099-0001"])
 
     def test_checkov_fix_requires_evidence_for_the_same_framework(self):
         def block(framework, failed):

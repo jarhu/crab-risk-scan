@@ -49,7 +49,7 @@ The `osv` alias applies only to engine selection (`--engines`, job and schedule 
 
 **Dependency coverage.** Trivy includes development dependencies in filesystem scans where supported (npm, Yarn and Gradle in 0.76.2). Its rule pack is `trivy-db-v2` for filesystems and `trivy-db` for images, with `@YYYY-MM-DD` appended when the database date is available.
 
-OSV-Scanner searches files even when the checkout's `.gitignore` lists them. It reports packages with and without advisories. CRAB counts distinct normalized lockfile paths in `imports[].targets` and creates findings only for advisories. A lockfile can stay in scope after its last finding is fixed. A lower count leaves missing findings unverified. Equal counts cannot detect one source replacing another. The rule packs are `osv-offline-v2` and `osv-online-v2`. [Raw OSV reports](#keeping-raw-engine-reports) can include names and versions of packages with no findings.
+OSV-Scanner searches files even when the checkout's `.gitignore` lists them. It reports packages with and without advisories. CRAB counts each normalized lockfile path once in `imports[].targets` if at least one package has a name, version and ecosystem. This excludes files with only unversioned packages. Only advisories produce findings. A lockfile can stay in scope after its last finding is fixed. A lower count leaves missing findings unverified. Equal counts cannot detect one source replacing another. The rule packs are `osv-offline-v2` and `osv-online-v2`. [Raw OSV reports](#keeping-raw-engine-reports) can include names and versions of packages with no findings.
 
 Every engine run uses these controls:
 
@@ -282,7 +282,7 @@ Paths in imported reports are checked without touching the file system. An absol
 |---|---|---|
 | `--bandit` | Bandit JSON with results and errors | Keeps test_id, confidence and byte extent |
 | `--opengrep` | Opengrep native JSON with version, results and errors | Use the packaged pack (`crab-risk-scan rules`) or a trusted external pack |
-| `--osv` | OSV-Scanner JSON with lockfile sources | Counts distinct lockfile paths present in the report. Use `--all-packages` to include clean sources. Other sources alongside lockfiles contribute no targets and cause rejection if they contain advisories. |
+| `--osv` | OSV-Scanner JSON with lockfile sources | Counts distinct lockfile paths with a versioned package. Use `--all-packages` to include clean sources. Other sources alongside lockfiles contribute no targets and cause rejection if they contain advisories. |
 | `--trivy` | Trivy schema 2 filesystem JSON with language-package results (`ArtifactType` `filesystem`, or `repository` for a Git working tree) | Use `--scanners vuln --pkg-types library --include-dev-deps` |
 | `--trivy-image` | Trivy schema 2 `container_image` JSON | Requires one manifest digest in `Metadata.RepoDigests` |
 | `--gitleaks` | Gitleaks v8 JSON array | Secret values, matches and commit metadata are discarded |

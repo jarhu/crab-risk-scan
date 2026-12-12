@@ -556,6 +556,8 @@ def osv_fixed(advisory, pkg):
 
 def osv(doc, root):
     groups = array(doc["results"])
+    if groups and not any(group["source"]["type"] == "lockfile" for group in groups):
+        raise ValueError("expected OSV lockfile")
     result = ImportResult()
     paths = set()
     for group in groups:
@@ -564,10 +566,12 @@ def osv(doc, root):
         if kind not in ("lockfile", "sbom", "git", "artifact", "os"):
             raise ValueError("expected OSV lockfile")
         path = relative_path(group["source"]["path"], root)
-        if kind == "lockfile":
-            paths.add(path)
         for row in array(group["packages"]):
             pkg = mapping(row["package"])
+            # OSV reattaches unscannable rows (e.g. unpinned requirements) with --all-packages.
+            if kind == "lockfile" and all(isinstance(pkg.get(key), str) and pkg[key].strip()
+                                          for key in ("name", "version", "ecosystem")):
+                paths.add(path)
             for advisory in array(row.get("vulnerabilities", [])):
                 if kind != "lockfile":
                     raise ValueError("expected OSV lockfile")
@@ -586,8 +590,6 @@ def osv(doc, root):
                 if fixed:
                     hit["fixed_version"] = fixed
                 result.findings.append(hit)
-    if groups and not paths:
-        raise ValueError("expected OSV lockfile")
     result.targets = len(paths)
     return result
 

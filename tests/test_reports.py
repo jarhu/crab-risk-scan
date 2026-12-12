@@ -198,6 +198,13 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("help_uri", second)
             self.assertNotIn("fixed_version", second)
 
+    def test_osv_unversioned_packages_do_not_prove_coverage(self):
+        doc = osv_doc("requirements.txt", [], version="")
+        result = adapters.osv(doc, None)
+        self.assertEqual((result.targets, result.findings), (0, []))
+        doc["results"][0]["packages"].append({"package": {"name": "other", "version": "1.0", "ecosystem": "PyPI"}})
+        self.assertEqual(adapters.osv(doc, None).targets, 1)
+
     def test_osv_all_packages_counts_only_lockfiles_and_never_drops_advisories(self):
         doc = osv_doc("package-lock.json", [{"id": "CVE-2099-0001"}])
         sbom = {"source": {"path": "bom.cdx.json", "type": "sbom"},
