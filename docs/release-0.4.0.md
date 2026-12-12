@@ -50,6 +50,10 @@ Defer ordinary UX and feature enhancements to v0.4.1, v0.4.2 or v0.5.0 after tri
 - Review network/engine trust settings and operator-controlled provider configuration. Use synthetic data for smoke tests.
 - Versioned CI integrations and WebUI package metadata must match package version. Historical guide transcripts are not evidence of v0.4.0 qualification.
 
+## Previous releases
+
+On 12 December 2026 the [v0.3.0 run](https://github.com/jarhu/crab-risk-scan/actions/runs/47515469425) and [v0.3.2 retry](https://github.com/jarhu/crab-risk-scan/actions/runs/47687566322) were cancelled while awaiting PyPI approval. The v0.3.1 run had already failed. All three releases remain unverified and lack versioned container images. Only v0.3.1 and v0.3.2 have PyPI files. No approval was pending after cancellation.
+
 ## Publication rehearsal for #260
 
 The [v0.3.1](https://github.com/jarhu/crab-risk-scan/actions/runs/47667980106) and [v0.3.2](https://github.com/jarhu/crab-risk-scan/actions/runs/47687566322/attempts/1) uploads succeeded. The immediate PyPI lookup returned 404 and blocked both image promotions. On 12 December the four public files matched the original build hashes. Both 0.3.2 image indexes resolved by digest, but neither version tag resolved.
@@ -62,7 +66,7 @@ The [v0.4.0 rehearsal](https://github.com/jarhu/crab-risk-scan/actions/runs/4889
 - [ ] Review exact candidate SHA; full suite, CodeQL, dependency/security review, WebUI typecheck/tests/build, offline scanner and server smoke (SQLite/PostgreSQL), both Linux architectures; Windows/macOS relevant paths and Python 3.11+.
 - [ ] Rehearse Release on release/v0.4.0 without a tag; repeat on final main SHA if different. Record run URLs and evidence; wheel from sdist, pip check, engine lock, image tests, offline import, integrations.
 - [ ] Verify release/pypi environment reviewers, v* tag restrictions, bypass permissions and PyPI trusted publisher with authenticated maintainer procedure in docs/ci.md; confirm package visibility.
-- [ ] Record the disposition of the 0.3.x runs before tagging. Resolve older approvals first so an old promotion cannot roll back `latest`. Arrange reviewers for staging, PyPI, image promotion and evidence.
+- [ ] Before tagging, check again for older pending approvals so an old promotion cannot roll back `latest`. Arrange reviewers for staging, PyPI, image promotion and evidence.
 - [ ] Review final notes, upgrade/rollback and limitations; approve exact SHA and only then create v0.4.0 tag on main. Never create release manually.
 - [ ] Confirm public PyPI wheel/sdist hashes, staged/published multi-arch image indexes/digests, public release assets and attestations. Archive workflow evidence; mark qualified only after evidence job succeeds.
 - [ ] Before recommending the template defaults, record successful `verify-pypi`, `images`, both `verify-published` jobs and `evidence` from the same run. Confirm anonymous resolution of `ghcr.io/jarhu/crab-risk-scan:0.4.0` and `ghcr.io/jarhu/crab-risk-scan-server:0.4.0` to the manifest digests.
