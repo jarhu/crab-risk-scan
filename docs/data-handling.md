@@ -33,7 +33,7 @@ Notes:
 |---|---|---|---|
 | Image pull, by the first `docker run` | The runner's | Pulls `image:image-tag` from its registry (default `ghcr.io/jarhu/crab-risk-scan`) | The runner's Docker credentials |
 | Database update container, with `update-db: 'true'` | The runner's; it runs before `--network none` is added | As `db update` above | None. It gets the cache, the read-only workspace and the `GITHUB_*` variables, but not `CRAB_TOKEN` or `CRAB_CREDENTIAL_KEY`. |
-| Scan container | `--network none` without `server-url`; the runner's network with it | Nothing, or the connected upload above | `CRAB_TOKEN` from `token`, only with `server-url`. `CRAB_CREDENTIAL_KEY` from `credential-key` is passed by name and never sent. The `credential-key` input is on `main` after `v0.3.2` and is in no release yet. |
+| Scan container | `--network none` without `server-url`. The runner's network with it. | Nothing, or the connected upload above | `CRAB_TOKEN` from `token`, only with `server-url`. `CRAB_CREDENTIAL_KEY` from `credential-key` is passed by name and never sent. The verified revision supports `credential-key`. The `v0.3.2` action lacks this input. |
 | SARIF upload, with `upload-sarif: 'true'` (default) | GitHub | `report.sarif` to code scanning | The workflow token, which needs `security-events: write` |
 | Artifact upload, with a non-empty `artifact-name` (default `crab-results`) | GitHub | The whole results folder, including `crab-run.json` and any SBOM | The Actions runtime token |
 | Job summary, annotations and outputs | GitHub, as part of the run | `report.md` in the job summary, up to `annotations` annotations, the outputs | — |
@@ -91,7 +91,7 @@ CRAB has no automatic expiry. Scans, findings, finding history and job logs stay
 
 ## Network policy: implemented controls and limits
 
-The network policy from [#94](https://github.com/jarhu/crab-risk-scan/issues/94) is implemented on `main` after `v0.3.2` and is in no release yet. Every commit since `v0.3.2` reports the version 0.3.2, so build CRAB from a commit you reviewed ([install CRAB](guides/code-owners.md#1-install-crab), [GitHub Actions from a commit](guides/code-owners.md#8-add-crab-to-github-actions)). Its controls ([enforcement](network.md#enforcement)):
+The verified revision implements the network policy from [#94](https://github.com/jarhu/crab-risk-scan/issues/94). The `v0.3.2` release lacks this policy even though both builds report version 0.3.2. Use a reviewed commit ([install CRAB](guides/code-owners.md#1-install-crab), [GitHub Actions from a commit](guides/code-owners.md#8-add-crab-to-github-actions)) or a [verified release](ci.md#verifying-a-release) that includes the policy. CRAB [enforces](network.md#enforcement) these controls.
 
 - **Purposes.** Each destination is allowed for named purposes only: `upload`, `server`, `git`, `engines`, `databases`, `analysis`.
 - **Modes.** `offline` refuses every transfer; `restricted` allows listed HTTPS origins.
@@ -165,6 +165,8 @@ Read the result in `crab-run.json`: `upload.status` is `uploaded` or `failed`. A
 
 ### GitHub Actions without SARIF or artifacts
 
+The example builds the scanner from the verified revision and runs the action from that same commit. The build needs network access. The [v0.3.2 tag run](https://github.com/jarhu/crab-risk-scan/issues/260) left the default image unpublished.
+
 ```yaml
 permissions:
   contents: read
@@ -175,13 +177,25 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Build the scanner outside the target checkout
+        env:
+          CRAB_SHA: ab84458962de6b4b8348a3b35a30b7c626281975
+        run: |
+          src="$RUNNER_TEMP/crab-src"
+          git init -q "$src"
+          git -C "$src" fetch -q --depth 1 https://github.com/jarhu/crab-risk-scan.git "$CRAB_SHA"
+          git -C "$src" checkout -q --detach FETCH_HEAD
+          docker build -f "$src/deployments/docker/scanner.Dockerfile" --build-arg INSTALL_PWSH=true \
+            -t crab-risk-scan:local "$src"
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/crab-cache
           key: crab-db-${{ github.run_id }}
           restore-keys: crab-db-
-      - uses: jarhu/crab-risk-scan/integrations/github-actions@v0.3.2
+      - uses: jarhu/crab-risk-scan/integrations/github-actions@ab84458962de6b4b8348a3b35a30b7c626281975
         with:
+          image: crab-risk-scan
+          image-tag: local
           cache-dir: crab-cache
           upload-sarif: 'false'
           artifact-name: ''
@@ -198,7 +212,7 @@ These inputs decide what the job publishes and whether the scan has a network:
 | `server-url` | `""` | Not set: the scan container runs with `--network none` |
 | `update-db` | `false` | Not set: the cache must already hold the databases |
 
-The job summary, the action's outputs and the job log are still written. Restore a trusted database cache, or set `update-db: 'true'`: that step runs in its own container with network access before the isolated scan. Without the databases, an applicable dependency engine makes the scan incomplete. The default image may not be pullable ([use a published image](guides/code-owners.md#use-a-published-image-instead)); to build the image from a reviewed commit, follow [GitHub Actions from a commit](guides/code-owners.md#8-add-crab-to-github-actions).
+The job summary, the action's outputs and the job log are still written. Restore a trusted database cache, or set `update-db: 'true'` to refresh it in a separate container with network access before the isolated scan. Without the databases, an applicable dependency engine makes the scan incomplete. To replace the build step, [verify the published image](guides/code-owners.md#use-a-published-image-instead) and use the matching action revision.
 
 ## Operator checklist
 
