@@ -198,6 +198,20 @@ class ReportTests(unittest.TestCase):
             self.assertNotIn("help_uri", second)
             self.assertNotIn("fixed_version", second)
 
+    def test_osv_all_packages_counts_only_lockfiles_and_never_drops_advisories(self):
+        doc = osv_doc("package-lock.json", [{"id": "CVE-2099-0001"}])
+        sbom = {"source": {"path": "bom.cdx.json", "type": "sbom"},
+                "packages": [{"package": {"name": "clean", "ecosystem": "npm", "version": "1.0.0"}}]}
+        doc["results"].append(sbom)
+        result = adapters.osv(doc, None)
+        self.assertEqual(result.targets, 1)
+        self.assertEqual([hit["rule"] for hit in result.findings], ["CVE-2099-0001"])
+        with self.assertRaisesRegex(ValueError, "expected OSV lockfile"):
+            adapters.osv({"results": [sbom]}, None)
+        sbom["packages"][0]["vulnerabilities"] = [{"id": "CVE-2099-0002"}]
+        with self.assertRaisesRegex(ValueError, "expected OSV lockfile"):
+            adapters.osv(doc, None)
+
     def test_osv_fixed_matches_the_installed_release_line(self):
         package = {"name": "demo", "ecosystem": "npm"}
         events = [{"fixed": "2.1.0"}, {"introduced": "0"}, {"fixed": "1.3.0"},

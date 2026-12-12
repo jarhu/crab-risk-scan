@@ -158,7 +158,7 @@ trivy: updated /opt/crab/cache/trivy
 osv: updated 10/10 ecosystems (npm, PyPI, crates.io, Go, Maven, NuGet, RubyGems, Packagist, Pub, Hex)
 ```
 
-The worker's network has no internet access, so a separate container on Docker's default bridge network fills the `crab_crab-cache` volume (`<project>_crab-cache` for another project name). The cache held 3.7 GB afterwards. Stopping the worker keeps scans from reading a database while it changes. The engine versions are pinned, the advisory data is not: `cache-sha256.txt` records which data later scans used, and reports name the Trivy database date in the rule pack, for example `trivy-db@2026-12-09`. The server reference describes another way, building the databases into the worker image, which only a new, empty cache volume receives ([Docker Compose](../server.md#docker-compose)). See also [offline databases](../integrations.md#offline-databases).
+The worker's network has no internet access, so a separate container on Docker's default bridge network fills the `crab_crab-cache` volume (`<project>_crab-cache` for another project name). The cache held 3.7 GB afterwards. Stopping the worker keeps scans from reading a database while it changes. The engine versions are pinned, the advisory data is not: `cache-sha256.txt` records which data later scans used, and reports name the Trivy database date in the rule pack, for example `trivy-db-v2@2026-12-09` for [current filesystem scans](../integrations.md#engines). The server reference describes another way, building the databases into the worker image, which only a new, empty cache volume receives ([Docker Compose](../server.md#docker-compose)). See also [offline databases](../integrations.md#offline-databases).
 
 ### 7. Stage a repository
 
