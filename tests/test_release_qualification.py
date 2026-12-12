@@ -5,11 +5,13 @@ import io
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
+from crab_risk_scan import __version__
 from deployment import distribution, release_controls, release_evidence
 
 
@@ -45,8 +47,21 @@ class PublicDistributionTests(unittest.TestCase):
         release = {"info": {"version": "0.3.0", "name": "crab-risk-scan"}, "urls": [entry]}
         responses = [io.BytesIO(json.dumps(release).encode()), io.BytesIO(b"different bytes")]
         with tempfile.TemporaryDirectory() as tmp, patch.object(distribution, "urlopen", side_effect=responses), \
+                patch.object(distribution.time, "sleep") as sleep, \
                 self.assertRaisesRegex(ValueError, "downloaded SHA-256 differs"):
-            distribution.published("0.3.0", {name: digest}, Path(tmp), {})
+            distribution.published("0.3.0", {name: digest}, Path(tmp), {}, delays=(1,))
+        sleep.assert_not_called()
+
+    def test_preflight_accepts_only_a_missing_release_without_waiting(self):
+        for status in (404, 403, 503):
+            error = HTTPError("https://pypi.org/", status, "unavailable", {}, None)
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(distribution, "urlopen", side_effect=error) as fetch, \
+                    patch.object(distribution.time, "sleep") as sleep:
+                with contextlib.nullcontext() if status == 404 else self.assertRaises((HTTPError, ValueError)):
+                    distribution.published("1", {"wheel": "0" * 64}, Path(tmp), {}, allow_partial=True, delays=(1,))
+                fetch.assert_called_once()
+                sleep.assert_not_called()
 
     def test_partial_upload_requires_matching_existing_file(self):
         data = b"qualified wheel"
@@ -84,6 +99,61 @@ class PublicDistributionTests(unittest.TestCase):
             self.assertEqual(sorted(urls), ["sdist", "wheel"])
         self.assertEqual([call.args for call in sleep.call_args_list], [(1,), (2,)])
 
+    def test_published_cli_retries_metadata_and_restarts_a_partial_download(self):
+        class Interrupted(io.BytesIO):
+            def read(self, size=-1):
+                if self.tell():
+                    raise ConnectionResetError("private response details")
+                return super().read(size)
+
+        wheel = f"crab_risk_scan-{__version__}-py3-none-any.whl"
+        sdist = f"crab_risk_scan-{__version__}.tar.gz"
+        data = {wheel: b"wheel", sdist: b"sdist"}
+        urls = {name: "https://files.pythonhosted.org/" + name for name in data}
+        entries = [{"filename": name, "url": urls[name], "yanked": False,
+                    "digests": {"sha256": hashlib.sha256(value).hexdigest()}} for name, value in data.items()]
+        release = {"info": {"version": __version__, "name": distribution.PROJECT}, "urls": entries}
+        responses = [HTTPError("https://pypi.org/", 404, "Not Found", {}, None), URLError(TimeoutError()),
+                     io.BytesIO(json.dumps(release).encode()), HTTPError(urls[wheel], 404, "Not Found", {}, None),
+                     Interrupted(b"longer than wheel"), io.BytesIO(data[wheel]), io.BytesIO(data[sdist])]
+        with tempfile.TemporaryDirectory() as tmp:
+            dist, evidence = Path(tmp) / "dist", Path(tmp) / "evidence"
+            dist.mkdir()
+            for name, value in data.items():
+                (dist / name).write_bytes(value)
+            argv = ["distribution.py", str(dist), str(evidence), "--published"]
+            with patch.object(distribution.sys, "argv", argv), patch.object(distribution, "smoke") as smoke, \
+                    patch.object(distribution, "urlopen", side_effect=responses), \
+                    patch.object(distribution.time, "sleep") as sleep, contextlib.redirect_stderr(io.StringIO()) as log:
+                distribution.main()
+            record = json.loads((evidence / "distribution.json").read_bytes())
+            self.assertEqual((record["result"], record["download_urls"]), ("passed", urls))
+            smoke.assert_called_once()
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], list(distribution.PUBLISH_DELAYS[:4]))
+            self.assertIn("ConnectionResetError", log.getvalue())
+            self.assertNotIn("private response details", log.getvalue())
+
+    def test_metadata_and_download_share_one_retry_budget(self):
+        url = "https://files.pythonhosted.org/wheel"
+        entry = {"filename": "wheel", "url": url, "yanked": False, "digests": {"sha256": "0" * 64}}
+        release = {"info": {"version": "1", "name": distribution.PROJECT}, "urls": [entry]}
+        responses = [HTTPError("https://pypi.org/", 429, "Busy", {}, None), io.BytesIO(json.dumps(release).encode()),
+                     HTTPError(url, 503, "Unavailable", {}, None)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(distribution, "urlopen", side_effect=responses), \
+                patch.object(distribution.time, "sleep") as sleep, self.assertRaisesRegex(ValueError, "HTTP 503"):
+            distribution.published("1", {"wheel": "0" * 64}, Path(tmp), {}, delays=(1,))
+        sleep.assert_called_once_with(1)
+
+    def test_short_http_body_is_retried_before_hash_verification(self):
+        short = io.BytesIO(b"partial body")
+        short.length = 5  # HTTPResponse tracks how many advertised bytes remain unread.
+        with patch.object(distribution, "urlopen", side_effect=[short, io.BytesIO(b"complete")]), \
+                patch.object(distribution.time, "sleep") as sleep:
+            target = io.BytesIO()
+            distribution.fetch_pypi("https://files.pythonhosted.org/wheel", iter([1]), target)
+            self.assertEqual(target.getvalue(), b"complete")
+            sleep.assert_called_once_with(1)
+
     def test_published_check_fails_once_the_wait_is_over(self):
         hashes = {"wheel": "0" * 64, "sdist": "1" * 64}
         for answer, reason in ((None, "PyPI has no release"), ("wheel", "PyPI release is incomplete")):
@@ -116,6 +186,19 @@ class PublicDistributionTests(unittest.TestCase):
                 patch.object(distribution.time, "sleep") as sleep, self.assertRaisesRegex(ValueError, "SHA-256 differs"):
             distribution.published("1", hashes, Path(tmp), {}, delays=(1, 1))
         sleep.assert_not_called()
+
+    def test_invalid_partial_metadata_is_never_retried(self):
+        hashes = {"wheel": "0" * 64, "sdist": "1" * 64}
+        entry = {"filename": "wheel", "url": "https://files.pythonhosted.org/wheel", "yanked": False,
+                 "digests": {"sha256": hashes["wheel"]}}
+        for changes, reason in (({"yanked": True}, "yanked"), ({"filename": "extra"}, "unexpected PyPI files"),
+                                ({"url": "https://example.org/wheel"}, "not a public PyPI download")):
+            release = {"info": {"version": "1", "name": distribution.PROJECT}, "urls": [entry | changes]}
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(distribution, "urlopen", return_value=io.BytesIO(json.dumps(release).encode())), \
+                    patch.object(distribution.time, "sleep") as sleep, self.assertRaisesRegex(ValueError, reason):
+                distribution.published("1", hashes, Path(tmp), {}, delays=(1,))
+            sleep.assert_not_called()
 
 
 REPOSITORY = "example/crab-risk-scan"
@@ -184,6 +267,52 @@ class ReleaseEvidenceTests(unittest.TestCase):
             "platforms": {"linux/amd64": PLATFORM["scanner", "X64"], "linux/arm64": PLATFORM["scanner", "ARM64"]}})
         self.assertEqual(manifest["run"], f"https://github.com/{REPOSITORY}/actions/runs/9")
         release_evidence.verify(release, repository=REPOSITORY, tag=TAG, commit=COMMIT)
+
+    def test_bad_promotion_plan_is_rejected_before_publication(self):
+        repo = "ghcr.io/example/crab-risk-scan-server"
+        for tags in (f"{repo}:latest\n", f"{repo}:1.2.3\n{repo}:0.3\n",
+                     f"{repo}:1.2.3\nghcr.io/other/server:1.2.3\n", f"{repo}:1.2.3 {repo}:latest\n"):
+            (self.refs / "server.tags").write_text(tags)
+            with self.subTest(tags=tags), patch.object(release_evidence, "check_index") as lookup, \
+                    self.assertRaisesRegex(release_evidence.EvidenceError, "staged tags"):
+                release_evidence.check_images(self.refs, REPOSITORY, "1.2.3", "staged")
+            lookup.assert_not_called()
+
+    def test_public_checks_cover_both_indexes_and_every_promoted_tag(self):
+        expected = {"staged": [], "promoted": [], "version": []}
+        for role, ref in self.staged.items():
+            name, digest = ref.split("@")
+            expected["staged"].append((ref, digest))
+            expected["version"].append((f"{name}:1.2.3", digest))
+            tags = [f"{name}:{tag}" for tag in ("1.2.3", "1.2", "latest")]
+            (self.refs / f"{role}.tags").write_text("\n".join(tags) + "\n")
+            expected["promoted"].extend((tag, digest) for tag in tags)
+        for mode, targets in expected.items():
+            with self.subTest(mode=mode), patch.object(release_evidence, "check_index") as lookup:
+                release_evidence.main(["check-images", str(self.refs), "--mode", mode, "--repository", REPOSITORY,
+                                       "--tag", TAG, "--commit", COMMIT])
+                self.assertEqual([call.args for call in lookup.call_args_list], targets)
+
+    def test_index_read_retries_missing_tag_but_never_a_different_digest(self):
+        tag = "ghcr.io/example/crab-risk-scan:1.2.3"
+        digest = "sha256:" + hashlib.sha256(b"index").hexdigest()
+        missing = subprocess.CalledProcessError(1, "docker")
+        with patch.object(subprocess, "check_output", side_effect=[missing, b"index"]) as fetch, \
+                patch.object(release_evidence.time, "sleep") as sleep:
+            release_evidence.check_index(tag, digest)
+            sleep.assert_called_once()
+            self.assertEqual([call.args[0] for call in fetch.call_args_list],
+                             [["docker", "buildx", "imagetools", "inspect", "--raw", tag]] * 2)
+        with patch.object(subprocess, "check_output", return_value=b"other"), \
+                patch.object(release_evidence.time, "sleep") as sleep, \
+                self.assertRaisesRegex(release_evidence.EvidenceError, "digest mismatch"):
+            release_evidence.check_index(tag, digest)
+        sleep.assert_not_called()
+        with patch.object(subprocess, "check_output", side_effect=missing) as fetch, \
+                patch.object(release_evidence.time, "sleep") as sleep, \
+                self.assertRaisesRegex(release_evidence.EvidenceError, "cannot read public image"):
+            release_evidence.check_index(tag, digest)
+        self.assertEqual((fetch.call_count, sleep.call_count), (6, 5))
 
     def test_evidence_is_identical_across_attempts(self):
         self.assemble("first")

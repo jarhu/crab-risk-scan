@@ -14,7 +14,7 @@ import unittest
 
 from test_readme import EXTERNAL, LINK, section, slugs, without_code
 
-from crab_risk_scan import __version__, netpolicy
+from crab_risk_scan import netpolicy
 
 try:
     import jsonschema
@@ -113,18 +113,11 @@ class DataHandlingDocTests(unittest.TestCase):
                     self.assertRegex(self.text, rf"{re.escape(flag)}(?![\w-])")
                     self.assertRegex(run.stdout, rf"{re.escape(flag)}(?![\w-])")
 
-    def test_version_references_name_the_current_version(self):
-        # The page says the network policy is in no release yet. The next release must revisit that text.
-        versions = re.findall(r"\bv(\d+\.\d+\.\d+)\b", self.text)
-        self.assertTrue(versions)
-        for version in versions:
-            self.assertEqual(version, __version__)
-        self.assertIn(f"reports the version {__version__}", self.text)
-
     def test_network_policy_section_does_not_call_it_planned(self):
         body = section(self.text, "Network policy: implemented controls and limits")
         self.assertNotRegex(body.lower(), r"\bplanned\b")
-        self.assertIn("in no release yet", body)
+        self.assertIn("The `v0.3.2` release lacks this policy", body)
+        self.assertNotIn("in no release yet", self.text)
 
 
 @unittest.skipIf(yaml is None, "PyYAML is not installed")
@@ -139,6 +132,19 @@ class DataHandlingActionTests(unittest.TestCase):
         matches = [step for step in self.steps if uses in step.get("uses", "")]
         self.assertEqual(len(matches), 1, uses)
         return matches[0]
+
+    def test_action_and_local_scanner_use_the_verified_revision(self):
+        # A historical verification record must survive a version bump. Check the runnable example.
+        revision = re.search(r"against commit \[`([a-f0-9]{40})`\]", self.text)[1]
+        example = self.text.split("### GitHub Actions without SARIF or artifacts", 1)[1]
+        steps = yaml.safe_load(blocks(example, "yaml")[0])["jobs"]["crab"]["steps"]
+        build = next(step for step in steps if "CRAB_SHA" in step.get("env", {}))
+        scan = next(step for step in steps if "integrations/github-actions" in step.get("uses", ""))
+        self.assertEqual(build["env"]["CRAB_SHA"], revision)
+        self.assertEqual(scan["uses"], f"jarhu/crab-risk-scan/integrations/github-actions@{revision}")
+        self.assertLess(steps.index(build), steps.index(scan))
+        self.assertIn('-t crab-risk-scan:local "$src"', build["run"])
+        self.assertEqual((scan["with"]["image"], scan["with"]["image-tag"]), ("crab-risk-scan", "local"))
 
     def test_example_inputs_are_declared(self):
         used = 0
