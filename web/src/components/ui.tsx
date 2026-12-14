@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { ApiError, saveDownload, type Download } from "../api/client";
 import { safeHref } from "../lib/safe";
 
@@ -84,17 +84,52 @@ export function Pagination({ page, pageSize, total, onPage }: { page: number; pa
   );
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** A modal side panel. Focus stays inside it while it is open and returns to the opening control when it closes. */
 export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // Focus moves into the drawer once, when it opens: a parent that renders again with a new `onClose` must
+  // not pull the focus back from the control the user is on. On close it returns to the opener if that is
+  // still on the page; a row removed by the reload that followed the change has no opener to return to.
   useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     panel.current?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+      else document.getElementById("main")?.focus();
+    };
+  }, []);
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape" && !event.defaultPrevented) close.current();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
+  // Keep Tab and Shift+Tab inside the panel. The focusable controls are read on each key press because forms
+  // in the drawer add and remove fields.
+  function trapTab(event: ReactKeyboardEvent<HTMLDivElement>) {
+    const root = panel.current;
+    if (event.key !== "Tab" || !root) return;
+    const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => !item.closest("[hidden]"));
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (!first || !last) {
+      event.preventDefault();
+      root.focus();
+    } else if (event.shiftKey && (active === first || active === root)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <div
@@ -104,6 +139,7 @@ export function Drawer({ title, onClose, children }: { title: string; onClose: (
         aria-labelledby={titleId}
         tabIndex={-1}
         ref={panel}
+        onKeyDown={trapTab}
         onClick={(event) => event.stopPropagation()}
       >
         <header className="drawer-header">

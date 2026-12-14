@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
 import type { Finding, ScanSummary } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
@@ -25,13 +25,32 @@ function ScanCard({ label, scan }: { label: string; scan: ScanSummary }) {
   );
 }
 
+type Tab = "new" | "fixed" | "unverified";
+const TABS: { key: Tab; label: string }[] = [
+  { key: "new", label: "New" },
+  { key: "fixed", label: "Fixed" },
+  { key: "unverified", label: "Unverified" },
+];
+
 export default function Compare() {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   const base = params.get("base") ?? "";
   const { api } = useAuth();
   const { data, error, loading } = useAsync(() => (base ? api.compare(id, base) : Promise.reject(new Error("Choose a base scan to compare against."))), [id, base]);
-  const [tab, setTab] = useState<"new" | "fixed" | "unverified">("new");
+  const [tab, setTab] = useState<Tab>("new");
+  const ids = useId();
+
+  // WAI-ARIA tabs: arrow keys, Home and End select and focus a tab; only the selected tab is in the Tab order.
+  function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    const index = TABS.findIndex(({ key }) => key === tab);
+    const target = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: TABS.length - 1 }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    const next = TABS[(target + TABS.length) % TABS.length]!.key;
+    setTab(next);
+    document.getElementById(`${ids}-${next}`)?.focus();
+  }
   const [selected, setSelected] = useState<Finding | null>(null);
 
   return (
@@ -66,18 +85,24 @@ export default function Compare() {
               <strong>{data.unchanged}</strong> unchanged
             </li>
           </ul>
-          <div className="tabs" role="tablist" aria-label="Comparison">
-            <button type="button" role="tab" aria-selected={tab === "new"} className={tab === "new" ? "active" : ""} onClick={() => setTab("new")}>
-              New ({data.new.length})
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "fixed"} className={tab === "fixed" ? "active" : ""} onClick={() => setTab("fixed")}>
-              Fixed ({data.fixed.length})
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "unverified"} className={tab === "unverified" ? "active" : ""} onClick={() => setTab("unverified")}>
-              Unverified ({data.unverified?.length ?? 0})
-            </button>
+          <div className="tabs" role="tablist" aria-label="Comparison" onKeyDown={moveTab}>
+            {TABS.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                id={`${ids}-${key}`}
+                aria-selected={tab === key}
+                aria-controls={`${ids}-panel`}
+                tabIndex={tab === key ? 0 : -1}
+                className={tab === key ? "active" : ""}
+                onClick={() => setTab(key)}
+              >
+                {label} ({(data[key] ?? []).length})
+              </button>
+            ))}
           </div>
-          <div role="tabpanel">
+          <div role="tabpanel" id={`${ids}-panel`} aria-labelledby={`${ids}-${tab}`} tabIndex={0}>
             <FindingsTable findings={data[tab] ?? []} onSelect={setSelected} />
           </div>
           <p className="muted">{data.unchanged} findings are present in both scans.</p>
