@@ -15,11 +15,16 @@ function Where() {
 }
 
 /** Scan #5 of a project with scans #150 (newest) down to #1, served in pages like the server. */
-function renderScan(scan: Scan = SCAN) {
+function renderScan(scan: Scan = SCAN, failures: number[] = []) {
   const { client, fetchSpy } = fakeClient((url) => {
     if (url.pathname === "/api/v1/scans/5") return jsonResponse(scan);
     if (url.pathname === "/api/v1/projects/demo/scans") {
       const page = Number(url.searchParams.get("page"));
+      const failing = failures.indexOf(page);
+      if (failing >= 0) {
+        failures.splice(failing, 1);
+        return jsonResponse({ detail: "temporarily unavailable" }, 503);
+      }
       const size = Number(url.searchParams.get("page_size"));
       const ids = Array.from({ length: HISTORY }, (_, i) => HISTORY - i).slice((page - 1) * size, page * size);
       return jsonResponse({ items: ids.map((id) => ({ ...SCAN, id })), total: HISTORY });
@@ -62,6 +67,18 @@ describe("scan detail", () => {
     await userEvent.selectOptions(select, "1");
     await userEvent.click(screen.getByRole("button", { name: "Compare" }));
     expect(await screen.findByText("At /scans/5/compare?base=1")).toBeInTheDocument();
+  });
+
+  it("retries a page of older scans that failed to load instead of skipping it", async () => {
+    renderScan(SCAN, [2]);
+    const select = await screen.findByRole("combobox", { name: "Compare with" });
+    await within(select).findByRole("option", { name: /^#150 / });
+    await userEvent.click(screen.getByRole("button", { name: "Load older scans" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("temporarily unavailable");
+    await userEvent.click(screen.getByRole("button", { name: "Retry loading scans" }));
+    expect(await within(select).findByRole("option", { name: /^#1 / })).toBeInTheDocument();
+    expect(within(select).getAllByRole("option")).toHaveLength(150);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("links the open finding count to the open findings", async () => {

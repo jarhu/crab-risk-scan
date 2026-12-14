@@ -25,7 +25,8 @@ describe("user form limits", () => {
     expect(form.getByLabelText("Username")).toHaveAttribute("maxlength", "64");
     const password = form.getByLabelText("Password");
     expect(password).toHaveAttribute("minlength", "10");
-    expect(password).toHaveAttribute("maxlength", "1024");
+    // The upper bound is checked in code points on submit; a maxlength would count UTF-16 units.
+    expect(password).not.toHaveAttribute("maxlength");
   });
 
   it("counts password characters as the server does before sending", async () => {
