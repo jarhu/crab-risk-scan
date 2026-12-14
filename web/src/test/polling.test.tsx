@@ -24,9 +24,7 @@ async function advance(ms: number) {
   });
 }
 
-it("keeps the active job visible until a slow refresh finishes, then stops polling", async () => {
-  vi.useFakeTimers();
-  const { client, fetchSpy } = fakeClient(() => jsonResponse({ items: [{ id: 7, status: "running" }], total: 1 }));
+function renderJobs(client: ReturnType<typeof fakeClient>["client"]) {
   render(
     <MemoryRouter initialEntries={["/jobs"]}>
       <AuthProvider client={client} initialUser={ADMIN}>
@@ -38,6 +36,12 @@ it("keeps the active job visible until a slow refresh finishes, then stops polli
       </AuthProvider>
     </MemoryRouter>,
   );
+}
+
+it("keeps the active job visible until a slow refresh finishes, then stops polling", async () => {
+  vi.useFakeTimers();
+  const { client, fetchSpy } = fakeClient(() => jsonResponse({ items: [{ id: 7, status: "running" }], total: 1 }));
+  renderJobs(client);
   await advance(0);
   expect(screen.getByText("running")).toBeInTheDocument();
 
@@ -54,6 +58,28 @@ it("keeps the active job visible until a slow refresh finishes, then stops polli
   expect(screen.getByText("succeeded")).toBeInTheDocument();
   await advance(3000);
   expect(fetchSpy).toHaveBeenCalledTimes(2);
+});
+
+it("resumes polling one interval after a slow refresh that still reports an active job", async () => {
+  vi.useFakeTimers();
+  const { client, fetchSpy } = fakeClient(() => jsonResponse({ items: [{ id: 7, status: "running" }], total: 1 }));
+  renderJobs(client);
+  await advance(0);
+
+  const refresh = pendingResponse();
+  fetchSpy.mockReturnValueOnce(refresh.promise);
+  await advance(3000);
+  await advance(4000);
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    refresh.resolve(jsonResponse({ items: [{ id: 7, status: "running" }, { id: 8, status: "queued" }], total: 2 }));
+  });
+  expect(screen.getByText("#8")).toBeInTheDocument();
+  await advance(2999);
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  await advance(1);
+  expect(fetchSpy).toHaveBeenCalledTimes(3);
 });
 
 it.each(["workers", "jobs"])("polls the other list while the %s request is still in flight", async (slow) => {
