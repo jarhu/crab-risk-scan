@@ -89,3 +89,41 @@ describe("ApiClient errors and lists", () => {
     expect(filenameFromDisposition("attachment; filename*=UTF-8''r%C3%A9port.json", "x")).toBe("r_port.json");
   });
 });
+
+describe("ApiClient complete lists", () => {
+  /** 503 rows served in pages, like the server's Paging (page_size at most 500). */
+  function paged() {
+    return fakeClient((url) => {
+      const page = Number(url.searchParams.get("page"));
+      const size = Number(url.searchParams.get("page_size"));
+      const start = (page - 1) * size;
+      const items = Array.from({ length: Math.max(0, Math.min(size, 503 - start)) }, (_, i) => ({ id: start + i + 1 }));
+      return jsonResponse({ items, total: 503 });
+    });
+  }
+
+  function requested(fetchSpy: ReturnType<typeof fakeClient>["fetchSpy"]) {
+    return fetchSpy.mock.calls.map(([input]) => {
+      const url = new URL(String(input), "http://localhost");
+      return `${url.pathname}?page=${url.searchParams.get("page")}&page_size=${url.searchParams.get("page_size")}`;
+    });
+  }
+
+  it("lists every worker, not only the server's default first page", async () => {
+    const { client, fetchSpy } = paged();
+    expect(await client.workers()).toHaveLength(503);
+    expect(requested(fetchSpy)).toEqual(["/api/v1/workers?page=1&page_size=500", "/api/v1/workers?page=2&page_size=500"]);
+  });
+
+  it("lists every member and schedule with the server's total", async () => {
+    const members = paged();
+    const page = await members.client.members("demo");
+    expect(page.items).toHaveLength(503);
+    expect(page.total).toBe(503);
+    expect(requested(members.fetchSpy)).toHaveLength(2);
+
+    const schedules = paged();
+    expect((await schedules.client.schedules("demo")).items).toHaveLength(503);
+    expect(requested(schedules.fetchSpy)).toHaveLength(2);
+  });
+});
