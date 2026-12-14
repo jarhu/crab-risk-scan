@@ -24,7 +24,7 @@ The WebUI is a single-page application for the CRAB server. It lives in `web/` (
 
 A paged list that shrinks below the page you are on, for example after you delete the only row of the last page, moves back to its new last page. Worker, member and schedule lists load every page from the server. The user form checks the server's limits before sending: usernames of 1 to 64 characters and passwords of 10 to 1024.
 
-The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue.
+The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue. Every API request, including a report download, is abandoned after 30 seconds without a complete response. The page then shows "The server did not respond in time. Try again." and keeps its previous rows, and a polling list tries again on its next interval. A timeout does not end the session.
 
 A drawer keeps Tab and Shift+Tab inside it while open and returns focus to the control that opened it when it closes, or to the main region when that control is gone. The Compare tabs move with the arrow keys, Home and End. An error while rendering shows a "Something went wrong" page with a link to the dashboard instead of a blank page.
 
@@ -58,7 +58,7 @@ The earlier credential stays unverified when the same producer still reports cre
 | Project `viewer` | Read-only access. Some Jobs, Schedules and Settings tabs may be visible even when the API refuses access ([#115](https://github.com/jarhu/crab-risk-scan/issues/115)). |
 | Global `member` without membership | An empty project list. |
 
-Hidden controls only make the interface simpler. The server enforces every permission. When it returns 403, the page shows the server's `detail` message, and a 401 clears the session and opens the login page. If the initial `/auth/me` check fails for another reason, such as a network interruption or a 503 response, the browser keeps the token and shows **Retry**. The requested page stays hidden until the server confirms the session.
+Hidden controls only make the interface simpler. The server enforces every permission. When it returns 403, the page shows the server's `detail` message, and a 401 clears the session and opens the login page. If the initial `/auth/me` check fails for another reason, such as a network interruption or a 503 response, the browser keeps the token and shows the reason with **Retry**. The requested page stays hidden until the server confirms the session. **Sign in again** discards the stored token in this browser only and opens the login page; it does not end the session on the server, which expires on its own schedule.
 
 ## Security properties
 
@@ -87,7 +87,7 @@ On first start, set `CRAB_ADMIN_USERNAME` and `CRAB_ADMIN_PASSWORD` to create th
 |---|---|
 | `npm run dev` | Vite dev server with hot reload and the `/api` proxy. |
 | `npm run typecheck` | `tsc --noEmit` in strict mode. |
-| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth and errors, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, role-gated controls, complete worker, member and schedule lists, the return to the last page after a delete, the user form limits, the scan detail compare and findings links, the post-login destination and render error page, drawer focus and the Compare tabs keyboard. |
+| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth, errors and request timeouts, polling, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, role-gated controls, complete worker, member and schedule lists, the return to the last page after a delete, the user form limits, the scan detail compare and findings links, the post-login destination and render error page, drawer focus and the Compare tabs keyboard. |
 | `npm run build` | Type check, then a production build into `crab_risk_scan/server/static/`. |
 
 ## Build output and packaging

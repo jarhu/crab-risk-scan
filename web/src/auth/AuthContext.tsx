@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api as defaultApi, ApiError, type ApiClient } from "../api/client";
 import type { ProjectRole, User } from "../api/types";
+import { errorText } from "../components/ui";
 
 export type AuthStatus = "loading" | "unavailable" | "anonymous" | "authenticated";
 
@@ -24,6 +25,7 @@ const AuthContext = createContext<Auth | null>(null);
 export function AuthProvider({ children, client = defaultApi, initialUser }: { children: ReactNode; client?: ApiClient; initialUser?: User }) {
   const [user, setUser] = useState<User | null>(initialUser ?? null);
   const [status, setStatus] = useState<AuthStatus>(initialUser ? "authenticated" : "loading");
+  const [failure, setFailure] = useState<unknown>(null);
 
   useEffect(() => {
     if (status !== "loading" || initialUser) return;
@@ -41,7 +43,12 @@ export function AuthProvider({ children, client = defaultApi, initialUser }: { c
       (reason: unknown) => {
         if (cancelled) return;
         // The API client clears the token on 401. Other failures leave the session unverified.
-        setStatus(reason instanceof ApiError && reason.status === 401 ? "anonymous" : "unavailable");
+        if (reason instanceof ApiError && reason.status === 401) {
+          setStatus("anonymous");
+          return;
+        }
+        setFailure(reason);
+        setStatus("unavailable");
       },
     );
     return () => {
@@ -105,14 +112,23 @@ export function AuthProvider({ children, client = defaultApi, initialUser }: { c
   }, [status, user, client, login, logout, expire]);
 
   if (status === "unavailable") {
+    const unreachable = failure instanceof ApiError && failure.status === 0;
     return (
       <main className="login" id="main">
         <div className="card login-card">
           <h1>Could not verify your session</h1>
-          <p role="alert">Your session is saved. Check your connection and try again.</p>
-          <button type="button" className="btn btn-primary" onClick={() => setStatus("loading")}>
-            Retry
-          </button>
+          <p role="alert">
+            {unreachable ? "The server could not be reached." : `The server could not confirm your session. ${errorText(failure)}`}
+          </p>
+          <p className="muted">Your session is saved. {unreachable ? "Check your connection and try again." : "Try again in a moment."}</p>
+          <div className="actions">
+            <button type="button" className="btn btn-primary" onClick={() => setStatus("loading")}>
+              Retry
+            </button>
+            <button type="button" className="btn" onClick={expire}>
+              Sign in again
+            </button>
+          </div>
         </div>
       </main>
     );
