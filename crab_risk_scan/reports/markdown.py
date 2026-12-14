@@ -101,10 +101,11 @@ def coverage_lines(model):
     rows = []
     for row in model["coverage"]:
         rows.append([str(row["input"]), esc(row["producer"]), esc(row["origin"]), esc(row["status"]),
-                     esc(row["reason"]), esc(row["version"]), esc(row["rule_pack"]), str(row["findings"])])
+                     esc(row["reason"]), esc(row["version"]), esc(row["rule_pack"]),
+                     str(row["targets"]) if row["targets"] is not None else "—", str(row["findings"])])
     if not rows:
         return ["No scanners or imported reports contributed to this report.", ""]
-    lines = table(["Input", "Producer", "Origin", "Status", "Reason", "Version", "Rule pack", "Findings"], rows)
+    lines = table(["Input", "Producer", "Origin", "Status", "Reason", "Version", "Rule pack", "Targets", "Findings"], rows)
     note = "Coverage is complete." if model["coverage_complete"] else \
         "Coverage is incomplete. See the input and framework statuses and scan errors."
     return lines + framework_lines(model) + [note, ""]
@@ -246,7 +247,7 @@ def inventory_lines(model):
         return ["No software inventory was linked or generated.", ""]
     lines = [f"Components: {inventory['components']} ({esc(inventory['format'])} {esc(inventory['spec_version'])}). "
              f"Direct: {inventory['direct']}. Transitive: {inventory['transitive']}. "
-             f"With findings: {inventory['with_findings']}.", ""]
+             f"Unknown: {inventory['unknown']}. With findings: {inventory['with_findings']}.", ""]
     lines += table(["License", "Components"], [[esc(name), str(count)] for name, count in inventory["licenses"]])
     return lines
 
@@ -293,6 +294,26 @@ def platform_lines(model):
     return table(["Input", "Platform", "Status", "Reason", "Image digest", "Index digest", "Findings"], rows)
 
 
+def profile_lines(model):
+    """Each evaluated profile: summary counts, then one table per control status."""
+    lines = []
+    for profile in model["profiles"]:
+        lines += [f"### {esc(profile['title'])}", "",
+                  f"Profile {esc(profile['id'])}, mapping revision {esc(profile['revision'])}, data SHA-256 "
+                  f"{esc(profile['sha256'])}. Source: {link(profile['source'], profile['url'])}.", "",
+                  "> [!NOTE]", f"> {esc(profile['statement'])}", ""]
+        lines += table(["Status", "Controls"], [[label, esc(count)] for label, count in profile["counts"]])
+        for group in profile["groups"]:
+            lines += [f"#### {group['label']}", ""]
+            lines += table(["Control", "Topic", "Assessment", "Open findings", "Suppressed", "Evidence",
+                            "Evidence gaps", "Remediation"],
+                           [[esc(row[key]) for key in ("id", "topic", "assessment", "findings", "suppressed",
+                                                       "evidence", "gaps", "remediation")]
+                            for row in group["rows"]])
+        lines += [esc(profile["notice"]), ""]
+    return lines
+
+
 def technical(report, generated_at=None):
     model = summary.build(report, generated_at)
     lines = [f"# CRAB security report: {esc(report['target'])}", ""]
@@ -302,6 +323,8 @@ def technical(report, generated_at=None):
     lines += ["## Coverage", ""] + coverage_lines(model)
     if model["platforms"]:
         lines += ["## Image platforms", ""] + platform_lines(model)
+    if model["profiles"]:
+        lines += ["## Policy profiles", ""] + profile_lines(model)
     if "ownership" in report:
         lines += ["## Ownership", ""] + ownership_lines(report)
     lines += ["## Comparison", ""] + comparison_lines(model)
@@ -340,7 +363,7 @@ def executive(report, generated_at=None):
         ["Fix available", str(found["fixable"])],
         ["New since base", str(found["new"]) if model["comparison"] else "not compared"],
         ["Suppressed by exception", str(counts["suppressed"])],
-        ["Scanner coverage", f"{model['complete_inputs']} of {model['input_count']} inputs complete"],
+        ["Scanner coverage", model["input_summary"]],
     ]
     lines += ["## Key metrics", ""] + table(["Metric", "Value"], metrics)
     lines += framework_lines(model)

@@ -1,4 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { ApiError } from "../api/client";
+import type { Project } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { EMPTY_JOB, JobFields, jobInputFrom, type JobValues } from "../components/JobFields";
 import { isActiveJob, JobsTable } from "../components/JobsTable";
@@ -36,14 +38,25 @@ function RunScan({ onQueued }: { onQueued: (id: string | number) => void }) {
 }
 
 export default function Jobs() {
-  const { project, canMaintain } = useProject();
+  const { project, canMaintain, reloadProject } = useProject();
   const { api } = useAuth();
   const [page, setPage] = useState(1);
   const [notice, setNotice] = useState("");
   const { data, error, loading, reload } = useAsync(() => api.projectJobs(project.key, { page, page_size: PAGE_SIZE }), [project.key, page]);
+  // A 403 or 404 means the caller lost the maintainer role or the membership while the page was open. Polling
+  // stops and the role is read again, once per refused request, while the page waits: the notice or the
+  // project's error then takes its place. Should the server still report the role, the refusal shows.
+  const lost = error instanceof ApiError && (error.status === 403 || error.status === 404);
+  const [check, setCheck] = useState<{ error: unknown; project: Project } | null>(null);
+  useEffect(() => {
+    if (!lost || check?.error === error) return;
+    setCheck({ error, project });
+    reloadProject();
+  }, [lost, error, check, project, reloadProject]);
   const cancel = useAction();
   const polling = (data?.items ?? []).some(isActiveJob);
-  useInterval(reload, POLL_MS, polling);
+  useInterval(reload, POLL_MS, polling && !loading && !lost);
+  if (lost && (!check || check.error !== error || check.project === project)) return <Loading />;
 
   return (
     <div>
@@ -60,7 +73,7 @@ export default function Jobs() {
       {notice ? <Notice>{notice}</Notice> : null}
       <ErrorMessage error={error ?? cancel.error} />
       {loading && !data ? <Loading /> : null}
-      {data ? (
+      {data && !lost ? (
         <>
           <p className="muted" aria-live="polite">
             {polling ? "Refreshing every few seconds while jobs are queued or running." : "No active jobs."}

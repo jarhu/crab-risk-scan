@@ -440,7 +440,7 @@ class CorrelationTests(Fixture):
         spec, components = triage.inventory_components(copy.deepcopy(doc))
         linked = triage.link_inventory(copy.deepcopy(doc), [])
         self.assertEqual(linked, {"format": "cyclonedx", "spec_version": spec, "components": components})
-        self.assertEqual([c["direct"] for c in components], [True, False])
+        self.assertEqual([c["direct"] for c in components], [True, None])
         with self.assertRaisesRegex(ValueError, "^component limit$"):
             triage.inventory_components(doc, limit=1)
         with mock.patch.object(triage, "COMPONENT_LIMIT", 1), self.assertRaisesRegex(ValueError, "^component limit$"):
@@ -452,6 +452,9 @@ class CorrelationTests(Fixture):
         self.assertIsNone(purl_identity("pkg:deb/debian/libfoo@1.0?arch=amd64&arch=i386", "1.0"))
         self.assertIsNone(purl_identity("pkg:deb/debian/libfoo@1.0", "2.0"))
         self.assertIsNone(purl_identity(None, "1.0"))
+        # A lone surrogate cannot be percent-decoded.
+        self.assertIsNone(purl_identity("pkg:deb/debian/libfoo@1.0?distro=\ud800", "1.0"))
+        self.assertIsNone(purl_identity("pkg:deb/debian/libfoo@1.0#\udcff", "1.0"))
 
 
 class LicenseTests(Fixture):
@@ -692,6 +695,20 @@ class OutputTests(Fixture):
                     self.assertNotIn(CANARY, stdout + stderr)
                     if command != "remediation":
                         self.assertIn("invalid image inventory", stderr)
+
+    def test_gate_joins_package_urls_it_cannot_decode(self):
+        # A lone surrogate in a component's package URL cannot be percent-decoded. The component now joins as an
+        # unparsed package URL; gate and scan raised UnicodeEncodeError instead.
+        with self.fakes():
+            report = validate(self.execute().report)
+        path = self.base / "saved.json"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        status = self.cli("gate", path)[0]
+        hit = next(hit for hit in report["findings"] if hit.get("inventory_components"))
+        row, = [row for row in report["image_inventories"] if row["image_digest"] == hit["image_digest"]]
+        row["components"][hit["inventory_components"][0]]["purl"] += "#\udcff"
+        path.write_text(json.dumps(report), encoding="utf-8")
+        self.assertEqual(self.cli("gate", path)[0], status)
 
 
 class PlatformTests(Fixture):

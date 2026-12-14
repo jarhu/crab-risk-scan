@@ -13,7 +13,7 @@ from unittest import mock
 import jsonschema
 
 from crab_risk_scan import adapters, evidence
-from crab_risk_scan.reporting import collect
+from crab_risk_scan.reporting import clean_repository, collect
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / "examples/trivy-fs.json"
@@ -72,16 +72,55 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("SYNTHETIC_CANARY", run.stdout + run.stderr)
         return validate(json.loads(run.stdout))
 
-    def test_opengrep_depth_warning_is_safe_and_preserves_partial_status(self):
-        message = ("SemgrepWarning:\n rule crab-python-request-sql: the interfile search stopped at depth 3 "
-                   "with calls beyond it, SYNTHETIC_CANARY")
-        doc = {"version": "2.0.0", "results": [], "errors": [{"type": "SemgrepWarning", "message": message}]}
+    def test_target_counts_come_from_coverage_evidence_even_without_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
-            report = save(tmp, "input.json", doc)
-            result = self.scan(2, tmp, "--opengrep", report)
-            self.assertEqual(result["imports"][0]["reason"], "interfile_depth_limit.crab-python-request-sql")
+            bandit = {"errors": [], "results": [], "metrics": {"_totals": {}, "SYNTHETIC_CANARY.py": {}, "b.py": {}}}
+            opengrep = {"version": "2.0.0", "errors": [], "results": [],
+                        "paths": {"scanned": ["SYNTHETIC_CANARY.py", "b.py", "b.py"]}}
+            result = self.scan(0, tmp, "--bandit", save(tmp, "b.json", bandit),
+                               "--opengrep", save(tmp, "o.json", opengrep),
+                               "--psscriptanalyzer", save(tmp, "ps.json", {"targets": 3, "results": []}))
+            self.assertEqual({i["producer"]: i["targets"] for i in result["imports"]},
+                             {"bandit": 2, "opengrep": 2, "psscriptanalyzer": 3})
+            self.assertEqual(result["findings"], [])
+
+    def test_zero_targets_and_unreported_targets_are_distinct(self):
+        empty = {"errors": [], "results": []}
+        self.assertIsNone(adapters.bandit(empty, None).targets)
+        self.assertIsNone(adapters.bandit(dict(empty, metrics={"invalid.py": None}), None).targets)
+        self.assertEqual(adapters.bandit(dict(empty, metrics={"_totals": {}}), None).targets, 0)
+        doc = dict(empty, version="2.0.0")
+        self.assertIsNone(adapters.opengrep(doc, None).targets)
+        self.assertIsNone(adapters.opengrep(dict(doc, paths={"scanned": [None]}), None).targets)
+        self.assertEqual(adapters.opengrep(dict(doc, paths={"scanned": []}), None).targets, 0)
+        self.assertIsNone(adapters.psscriptanalyzer([], None).targets)
+        self.assertIsNone(adapters.shellcheck([], None).targets)
+        for invalid in (-1, True, "2", None):
+            with self.subTest(count=invalid), self.assertRaises(ValueError):
+                adapters.psscriptanalyzer({"targets": invalid, "results": []}, None)
+
+    def test_opengrep_skipped_target_is_partial(self):
+        doc = {"version": "2.0.0", "results": [], "errors": [], "paths": {"skipped": [
+            {"path": "app.min.js", "reason": "SYNTHETIC_CANARY"}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.scan(2, tmp, "--opengrep", save(tmp, "input.json", doc))
+            self.assertEqual(result["imports"][0]["reason"], "opengrep_skipped_target")
+
+    def test_opengrep_depth_warning_is_safe_and_preserves_partial_status(self):
+        doc = {"version": "2.0.0", "results": [], "errors": []}
+        with tempfile.TemporaryDirectory() as tmp:
+            for rule, reason in (("crab-python-request-sql", "interfile_depth_limit.crab-python-request-sql"),
+                                 ("crab-python-request-url", "interfile_depth_limit.crab-python-request-url"),
+                                 ("crab-python-request-path", "interfile_depth_limit.crab-python-request-path"),
+                                 ("crab-dom-html", "producer_partial")):
+                with self.subTest(rule=rule):
+                    message = (f"SemgrepWarning:\n rule {rule}: the interfile search stopped at depth 3 "
+                               "with calls beyond it, SYNTHETIC_CANARY")
+                    doc["errors"] = [{"type": "SemgrepWarning", "message": message}]
+                    report = save(tmp, "input.json", doc)
+                    self.assertEqual(self.scan(2, tmp, "--opengrep", report)["imports"][0]["reason"], reason)
             doc["errors"] = []
-            save(tmp, "input.json", doc)
+            report = save(tmp, "input.json", doc)
             self.assertEqual(self.scan(0, tmp, "--opengrep", report)["imports"][0]["status"], "imported")
 
     def test_compose_coverage_depends_on_the_rendered_configuration(self):
@@ -97,6 +136,12 @@ class ReportTests(unittest.TestCase):
                     else:
                         self.assertEqual(result["errors"], [])
                         self.assertEqual(len(result["findings"]), code)
+
+    def test_osv_unversioned_source_is_visible(self):
+        doc = osv_doc("requirements.txt", [], version="")
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.scan(0, tmp, "--osv", save(tmp, "input.json", doc))
+            self.assertEqual(result["imports"][0]["unevaluated_manifests"], ["requirements.txt"])
 
     def test_duplicate_import_and_priority(self):
         args = ("examples/demo", "--trivy", REPORT, "--trivy", REPORT)
@@ -514,6 +559,8 @@ class ImportReasonTests(unittest.TestCase):
                            "invalid_report.missing_field")
         self.assert_import(self.collect("bandit", {"errors": [], "results": "SYNTHETIC_CANARY"}),
                            "invalid_report.expected_array")
+        self.assert_import(self.collect("psscriptanalyzer", {"targets": "SYNTHETIC_CANARY", "results": []}),
+                           "invalid_report.invalid_psscriptanalyzer_export")
         self.assert_import(self.collect("trivy", trivy_doc([trivy_row()]), meta={"version": "0.1.0"}),
                            "invalid_report.version_mismatch")
 
@@ -650,3 +697,123 @@ class StrictInputTests(unittest.TestCase):
                 path.write_text('{"cvss": {"score": %s}}' % constant, encoding="utf-8")
                 with self.subTest(constant=constant), self.assertRaises(ValueError):
                     evidence.load_json(path)
+
+    def test_kept_http_uris_match_the_report_schema(self):
+        # Issue #110: gate and report now refuse a saved report whose help or repository URL the schema rejects.
+        for scheme in ("http", "https"):
+            longest = f"{scheme}://example.org/" + "a" * (2040 - len("example.org/"))
+            with self.subTest(scheme=scheme):
+                self.assertEqual(evidence.http_uri(longest), longest)
+                self.assertRegex(longest, SCHEMA["$defs"]["httpUri"]["pattern"])
+                self.assertIsNone(evidence.http_uri(longest + "a"))
+        # The repository URL is checked again after its host is lowercased, which turns "İ" into two characters.
+        self.assertEqual(clean_repository("http://I/" + "a" * 2038), "http://i/" + "a" * 2038)
+        with self.assertRaises(ValueError):
+            clean_repository("http://İ/" + "a" * 2038)
+
+
+class SavedReportTests(unittest.TestCase):
+    """Issue #110: gate, report and remediation refuse a saved report they cannot evaluate or render, with exit
+    status 2 and one line on stderr, instead of a traceback (exit 1, "policy failed") or an echo (exit 0)."""
+
+    FORMATS = ("sarif", "markdown", "html", "csv", "codequality", "vex", "docx")
+    REMEDIATION = "invalid or unreadable schema-3 report or manifest-scoped CycloneDX graph"
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        self.fixture = (ROOT / "tests/fixtures/report-v3.json").read_bytes()
+
+    def saved(self, change, name="saved.json"):
+        report = json.loads(self.fixture)
+        change(report)
+        return save(self.folder, name, report)
+
+    def assert_refused(self, run, message):
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertEqual(run.stdout, "")
+        self.assertNotIn("Traceback", run.stderr)
+        self.assertNotIn("SYNTHETIC_CANARY", run.stderr)
+        self.assertEqual(len(run.stderr.splitlines()), 1, run.stderr)
+        self.assertIn(message, run.stderr)
+
+    def test_truncated_reports_and_findings_with_missing_keys(self):
+        truncated = self.folder / "truncated.json"
+        truncated.write_bytes(self.fixture[:len(self.fixture) // 2])
+        cases = {"cannot read truncated.json: ": truncated,
+                 "at / (required)": save(self.folder, "partial.json", {"schema_version": 3, "findings": []}),
+                 "at /findings/0 (required)": self.saved(lambda report: report["findings"][0].pop("rule"))}
+        for message, path in cases.items():
+            for command in ("gate", "report", "remediation"):
+                with self.subTest(path=path.name, command=command):
+                    self.assert_refused(cli(command, path),
+                                        self.REMEDIATION if command == "remediation" else message)
+
+    def test_every_format_refuses_an_empty_finding(self):
+        path = self.saved(lambda report: report.update(findings=[{}]))
+        for fmt in self.FORMATS:
+            with self.subTest(fmt=fmt):
+                self.assert_refused(cli("report", path, "--format", fmt),
+                                    "cannot read saved.json: report does not match schema 3 at /findings/0 (required)")
+
+    def test_crashes_reported_on_issue_110(self):
+        cases = {"/ (required)": [lambda report: report.pop("errors"), lambda report: report.pop("policy")],
+                 "/findings/0/severity (enum)": [lambda report: report["findings"][0].update(severity="SYNTHETIC_CANARY"),
+                                                 lambda report: report["findings"][0].update(severity=[])],
+                 "/findings/1/package (type)": [lambda report: report["findings"][1].update(package="SYNTHETIC_CANARY")]}
+        for location, changes in cases.items():
+            for change in changes:
+                path = self.saved(change)
+                for command in ("gate", "report"):
+                    with self.subTest(location=location, command=command):
+                        self.assert_refused(cli(command, path), f"report does not match schema 3 at {location}")
+
+    def test_existing_outputs_survive_a_refused_report(self):
+        path = self.saved(lambda report: report["findings"][0].pop("rule"))
+        folder = self.folder / "out"
+        folder.mkdir()
+        (folder / "report.json").write_bytes(b"SENTINEL")
+        self.assert_refused(cli("report", path, "--output-dir", folder), "at /findings/0 (required)")
+        self.assertEqual([entry.name for entry in folder.iterdir()], ["report.json"])
+        self.assertEqual((folder / "report.json").read_bytes(), b"SENTINEL")
+        first, second = self.folder / "first.json", self.folder / "second.sarif"
+        first.write_bytes(b"SENTINEL")
+        self.assert_refused(cli("report", path, "--output", first, "--output", second), "at /findings/0 (required)")
+        self.assertEqual(first.read_bytes(), b"SENTINEL")
+        self.assertFalse(second.exists())
+
+    def test_schema_valid_reports_without_the_evidence_consumers_read(self):
+        secret = {"source": "configuration", "detector": "private-key"}
+        cases = [
+            (lambda report: report["findings"][5].update(image_secret=secret), ("report", "--format", "markdown"),
+             "report evidence is incomplete at /findings/5 (image_digest)"),
+            (lambda report: report["findings"][6]["exception"].update(expires="2099-02-29"), ("gate",),
+             "report date is invalid at /findings/6/exception/expires")]
+        for change, (command, *flags), message in cases:
+            with self.subTest(message=message):
+                self.assert_refused(cli(command, self.saved(change), *flags), message)
+
+    def test_gate_correlates_only_complete_locations(self):
+        # Bandit B323 and CRAB-PY-001 group by byte offsets and end line; without end_line they stay separate.
+        expected = cli("gate", self.saved(lambda report: None, "complete.json"))
+        run = cli("gate", self.saved(lambda report: report["findings"][7].pop("end_line")))
+        self.assertEqual(run.returncode, expected.returncode, run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        self.assertEqual(json.loads(run.stdout)["passed"], json.loads(expected.stdout)["passed"])
+
+    def test_docx_properties_hold_the_longest_target(self):
+        path = self.saved(lambda report: report.update(target="SYNTHETIC_CANARY" + "t" * 240))
+        for template in ("technical", "executive"):
+            output = self.folder / f"{template}.docx"
+            with self.subTest(template=template):
+                run = cli("report", path, "--template", template, "--output", output)
+                self.assertEqual((run.returncode, run.stderr), (0, ""))
+                self.assertTrue(output.exists())
+
+    def test_gate_refuses_a_baseline_that_does_not_match_the_schema(self):
+        base = self.saved(lambda report: report.update(policy=None), "base.json")
+        run = cli("gate", self.saved(lambda report: None), "--new-since", base)
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertNotIn("Traceback", run.stderr)
+        self.assertIn("invalid_comparison_base", run.stderr)

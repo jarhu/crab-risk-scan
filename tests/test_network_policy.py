@@ -122,7 +122,7 @@ class PlaintextRemoteTests(unittest.TestCase):
         None: False, "": False,
         "https://crab.example.com": False, "https://10.0.0.5:8443": False,
         "http://127.0.0.1": False, "http://127.0.0.1:9/x": False, "http://localhost:8080": False,
-        "http://LOCALHOST": False, "http://[::1]:9": False, "http://ci.localhost": False, "http://a.b.localhost:1": False,
+        "http://LOCALHOST": False, "http://[::1]:9": False, "http://ci.localhost": True, "http://a.b.localhost:1": True,
         "http://crab.example.com": True, "HTTP://crab.example.com": True, "http://127.0.0.2": True,
         "http://[::2]": True, "http://10.0.0.5:8080": True, "http://api:8080": True, "http://localhost.": True,
         "http://localhostx": True, "http://notlocalhost": True, "http://0.0.0.0": True,
@@ -133,22 +133,11 @@ class PlaintextRemoteTests(unittest.TestCase):
             with self.subTest(url=url):
                 self.assertIs(netpolicy.plaintext_remote(url), expected)
                 self.assertIs(runner.base_is_insecure(url), expected)
-        for host in ("localhost", "127.0.0.1", "::1", "x.localhost"):
-            self.assertTrue(netpolicy.loopback_host(host))
-        for host in ("", "127.0.0.2", "localhost.", "example.com"):
-            self.assertFalse(netpolicy.loopback_host(host))
-
-    def test_worker_rule_does_not_trust_localhost_subdomains(self):
-        # A *.localhost name may be resolved through DNS: the worker treats it as remote.
-        for url, expected in self.CASES.items():
-            with self.subTest(url=url):
-                strict = expected or ".localhost" in (url or "").lower()
-                self.assertIs(netpolicy.plaintext_remote(url, localhost_names=False), strict)
-                self.assertIs(worker_module.plaintext_server(url), strict)
+                self.assertIs(worker_module.plaintext_server(url), expected)
         for host in ("localhost", "127.0.0.1", "::1"):
-            self.assertTrue(netpolicy.loopback_host(host, localhost_names=False))
-        for host in ("x.localhost", "evil.example.com.localhost", "127.0.0.2", "example.com"):
-            self.assertFalse(netpolicy.loopback_host(host, localhost_names=False))
+            self.assertTrue(netpolicy.loopback_host(host))
+        for host in ("", "127.0.0.2", "localhost.", "example.com", "x.localhost", "a.b.localhost"):
+            self.assertFalse(netpolicy.loopback_host(host))
 
 
 class OriginTests(unittest.TestCase):
@@ -180,6 +169,16 @@ class OriginTests(unittest.TestCase):
 
 
 class LoadingTests(Folder):
+    @unittest.skipUnless(sys.platform == "linux", "Linux user namespaces")
+    def test_unmapped_policy_owner_is_refused_with_isolation_hint(self):
+        with mock.patch.object(os, "geteuid", return_value=0):
+            for uid in (65534, 12345):
+                with self.subTest(uid=uid), mock.patch.object(os, "fstat", return_value=SimpleNamespace(st_uid=uid)):
+                    with self.assertRaisesRegex(PolicyError, "every directory") as caught:
+                        netpolicy.load(environ={}, system_path=Path("/etc/crab-risk-scan/network-policy.json"))
+                    self.assertEqual("UID 65534" in str(caught.exception), uid == 65534)
+                    self.assertEqual("--network none" in str(caught.exception), uid == 65534)
+
     def test_documentation_examples_are_valid_policies(self):
         text = (ROOT / "docs/network.md").read_text(encoding="utf-8")
         examples = re.findall(r"```json\n(.*?)```", text, re.DOTALL)
@@ -370,14 +369,20 @@ class TransportTests(Folder):
                        "https_proxy": proxy.url, "ALL_PROXY": proxy.url, "all_proxy": proxy.url, "NO_PROXY": "",
                        "no_proxy": ""}
             with mock.patch.dict(os.environ, proxies):
-                # Positive control: without a policy the proxy variables route the request.
-                runner.upload(server.url, "demo", TOKEN, REPORT)
-                self.assertGreaterEqual(proxy.accepts, 1)
-                before = proxy.accepts
-                policy = self.policy(restricted((server.url, ["upload"])))
-                result = runner.upload(server.url, "demo", TOKEN, REPORT, policy=policy)
-        self.assertEqual(result["status"], "uploaded", result)
-        self.assertEqual((proxy.accepts, server.accepts), (before, 1))
+                # A non-local download still uses the configured proxy.
+                with self.assertRaises(urllib.error.HTTPError):
+                    netpolicy.NO_POLICY.open("http://example.invalid/file", "engines", timeout=5)
+                self.assertEqual(proxy.accepts, 1)
+                policy = self.policy(restricted((server.url, ["upload", "server"])))
+                for active in (netpolicy.NO_POLICY, policy):
+                    result = runner.upload(server.url, "demo", TOKEN, REPORT, policy=active)
+                    self.assertEqual(result["status"], "uploaded", result)
+                    client = worker_module.Client(server.url, TOKEN, policy=active)
+                    self.assertEqual(client.request("POST", "/workers/claim", {}), (201, {}))
+        self.assertEqual((proxy.accepts, server.accepts), (1, 4))
+        self.assertNotIn("Authorization", proxy.requests[0]["headers"])
+        for request in server.requests:
+            self.assertEqual(request["headers"]["Authorization"], f"Bearer {TOKEN}")
 
     def test_download_redirects_are_checked_hop_by_hop(self):
         with Listener(200, b"payload") as target, Listener() as forbidden:
@@ -627,7 +632,7 @@ class WorkerTests(Folder):
         with Listener(204, b"") as server:
             args = argparse.Namespace(server=server.url, token=TOKEN, name="unit", once=True, poll_interval=1,
                                       allow_git=False, scan_root=[], git_host=[], timeout=10,
-                                      network_policy=[offline], engine_manifest=None)
+                                      network_policy=[offline], engine_manifest=None, engine_policy=[])
             with mock.patch("sys.stderr") as stderr:
                 self.assertEqual(worker_module.run(args), 2)
             self.assertIn("offline", "".join(str(call.args[0]) for call in stderr.write.call_args_list))
@@ -637,7 +642,8 @@ class WorkerTests(Folder):
         policy = self.write(restricted(("https://crab.example.com", ("server",))))
         args = argparse.Namespace(server="http://crab.example.com", token=TOKEN, allow_insecure_server=True,
                                   name="unit", once=True, poll_interval=1, allow_git=False, scan_root=[], git_host=[],
-                                  timeout=10, network_policy=[policy], engine_manifest=None)
+                                  timeout=10, network_policy=[policy], engine_manifest=None,
+                                  engine_policy=[])
         with mock.patch.object(worker_module.Client, "request", side_effect=AssertionError("request sent")), \
                 mock.patch("sys.stderr") as stderr:
             self.assertEqual(worker_module.run(args), 2)

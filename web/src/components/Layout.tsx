@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, Navigate, Outlet, useLocation, useNavigate, useOutletContext, useParams } from "react-router";
 import type { Project } from "../api/types";
-import { useAuth } from "../auth/AuthContext";
+import { maintains, useAuth } from "../auth/AuthContext";
 import { useAsync } from "../lib/useAsync";
-import { ErrorMessage, Loading } from "./ui";
+import { ErrorMessage, Loading, Notice } from "./ui";
 
 type Theme = "system" | "light" | "dark";
 const THEME_KEY = "crab.theme";
@@ -110,24 +110,71 @@ export function AppLayout() {
 export interface ProjectContext {
   project: Project;
   canMaintain: boolean;
-  reloadProject: () => void;
+  /** Read the project again. With `reopen`, the page also closes until the answer arrives: for a change that
+   * can take the caller's access, so the page does not go on with the controls and requests of the old role.
+   * Called once another page of the project is open, it refreshes that page in place; once another project
+   * is open, it does nothing. */
+  reloadProject: (options?: { reopen?: boolean }) => void;
 }
 
 export function useProject(): ProjectContext {
   return useOutletContext<ProjectContext>();
 }
 
+/** Project pages whose requests need the maintainer role. Viewers who open one by URL get a notice instead. */
+export function RequireMaintainer() {
+  const context = useProject();
+  if (!context.canMaintain) {
+    return (
+      <Notice>
+        This page is available to project maintainers. <Link to={`/projects/${encodeURIComponent(context.project.key)}`}>Go to the project overview</Link>
+      </Notice>
+    );
+  }
+  return <Outlet context={context} />;
+}
+
 export function ProjectLayout() {
   const { key = "" } = useParams();
-  const { api, canMaintain } = useAuth();
-  const { data: project, error, loading, reload } = useAsync(() => api.project(key), [key]);
-  if (error) return <ErrorMessage error={error} />;
-  if (loading && !project) return <Loading />;
-  if (!project) return null;
-  // The server reports the caller's role per project; fall back to memberships from /auth/me.
-  const maintain = project.role === "admin" || project.role === "maintainer" || canMaintain(key);
+  const { pathname } = useLocation();
+  const { api } = useAuth();
+  // Tabs and controls follow the caller's role, which an administrator can change at any time. Every page
+  // opened is a visit of its own, also one that browser history returns to: the project is read again for
+  // each visit, and the page mounts only with its own visit's answer, never with an earlier role or error.
+  const [visit, setVisit] = useState({ key, pathname, id: 0, recheck: false });
+  if (visit.key !== key || visit.pathname !== pathname) setVisit({ key, pathname, id: visit.id + 1, recheck: false });
+  const { data, reload } = useAsync(
+    () =>
+      api.project(key).then(
+        (project) => ({ visit: visit.id, project, error: null }),
+        (error: unknown) => ({ visit: visit.id, project: null, error }),
+      ),
+    [visit.id],
+  );
+  // The visit on screen, for pages that call reloadProject after awaiting a request. Updated during the
+  // commit, so no request that settles after a navigation sees the previous visit.
+  const shown = useRef(visit);
+  useLayoutEffect(() => {
+    shown.current = visit;
+  }, [visit]);
+  const reloadProject = useCallback(
+    (options?: { reopen?: boolean }) => {
+      const now = shown.current;
+      if (now.key !== visit.key) return;
+      if (options?.reopen && now.id === visit.id) setVisit({ ...now, id: now.id + 1, recheck: true });
+      else reload();
+    },
+    [visit, reload],
+  );
+  const current = data?.visit === visit.id ? data : undefined;
+  if (current?.error) return <ErrorMessage error={current.error} />;
+  // Until the visit's answer arrives, the header shows the project as last read, but while the role is read
+  // again after a change that can take access, the tabs offer only what every member can read.
+  const project = current?.project ?? (data?.project?.key === key ? data.project : null);
+  if (!project) return <Loading />;
+  const maintain = maintains(project.role) && (current !== undefined || !visit.recheck);
   const base = `/projects/${encodeURIComponent(key)}`;
-  const context: ProjectContext = { project, canMaintain: maintain, reloadProject: reload };
+  const context: ProjectContext = { project, canMaintain: maintain, reloadProject };
   return (
     <div>
       <div className="page-header">
@@ -142,11 +189,15 @@ export function ProjectLayout() {
         </NavLink>
         <NavLink to={`${base}/scans`}>Scans</NavLink>
         <NavLink to={`${base}/exceptions`}>Exceptions</NavLink>
-        <NavLink to={`${base}/jobs`}>Jobs</NavLink>
-        <NavLink to={`${base}/schedules`}>Schedules</NavLink>
+        {maintain ? (
+          <>
+            <NavLink to={`${base}/jobs`}>Jobs</NavLink>
+            <NavLink to={`${base}/schedules`}>Schedules</NavLink>
+          </>
+        ) : null}
         <NavLink to={`${base}/settings`}>Settings</NavLink>
       </nav>
-      <Outlet context={context} />
+      {current ? <Outlet context={context} /> : <Loading />}
     </div>
   );
 }

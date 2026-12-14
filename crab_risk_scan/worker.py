@@ -22,9 +22,9 @@ import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, engines, integrity, netpolicy
+from . import __version__, enginepolicy, engines, integrity, netpolicy
 from .server.config import parse_git_hosts
-from .server.safety import blocked_address, host_allowed, resolve_contained, unc_or_device, within
+from .server.safety import blocked_address, host_allowed, resolve_contained, unc_or_device, valid_snapshot_label, within
 
 LOG_LIMIT = 64 * 1024
 ERROR_LIMIT = 2000
@@ -286,7 +286,7 @@ class Heartbeat(threading.Thread):
 
 class Worker:
     def __init__(self, client, name, *, allow_git=False, scan_roots=(), git_hosts=(), timeout=3600, stream=None,
-                 policy=netpolicy.NO_POLICY, policy_files=(), engine_manifest=None):
+                 policy=netpolicy.NO_POLICY, policy_files=(), engine_manifest=None, engine_policies=()):
         self.client = client
         self.name = name
         self.allow_git = allow_git
@@ -297,6 +297,7 @@ class Worker:
         self.engine_manifest = engine_manifest
         self.policy = policy
         self.policy_files = tuple(policy_files)
+        self.engine_policies = tuple(engine_policies)
 
     def say(self, message):
         print(f"worker {self.name}: {message}", file=self.stream, flush=True)
@@ -458,6 +459,10 @@ class Worker:
         # --network-policy files must reach it explicitly.
         for path in self.policy_files:
             command += ["--network-policy", str(path)]
+        # Likewise the system engine policy and CRAB_ENGINE_POLICY; the scan checks every policy file again
+        # against the job's target.
+        for path in self.engine_policies:
+            command += ["--engine-policy", str(path)]
         return command
 
     def run_scan(self, command, workdir, heartbeat):
@@ -512,6 +517,11 @@ class Worker:
             repository = source.get("url")
         else:
             raise JobError("unsupported source type")
+        if source["type"] in ("path", "project_path"):
+            revision, branch = options.get("revision"), options.get("branch")
+            for field in ("revision", "branch"):
+                if field in options and not valid_snapshot_label(field, options[field]):
+                    raise JobError("invalid path job revision or branch")
         output = workdir / "out"
         output.mkdir(mode=0o700)
         code, log = self.run_scan(self.command(directory, output, options, revision, branch, repository),
@@ -525,6 +535,10 @@ class Worker:
             sbom = json.loads(sbom_path.read_text(encoding="utf-8")) if sbom_path.is_file() else None
         except (OSError, ValueError, RecursionError):
             raise JobError("scan produced an unreadable report", log) from None
+        if isinstance(report, dict) and isinstance(report.get("errors"), list) and isinstance(report.get("findings"), list):
+            status = "incomplete" if code == 2 or report["errors"] else "complete"
+            summary = f"Scan {status}, {len(report['findings'])} findings, {len(report['errors'])} errors (exit {code})"
+            log = tail(f"{log.rstrip()}\n{summary}" if log else summary)
         return report, sbom, log
 
     def send(self, path, body, attempts=3, check=None):
@@ -673,10 +687,8 @@ def default_name():
 
 
 def plaintext_server(url):
-    """True when the worker would send its token to `url` in clear text: plain http to a host that
-    is not localhost, 127.0.0.1 or ::1. Worker tokens are instance-wide, so unlike `ci` the worker
-    treats other *.localhost names as remote: the system resolver may send them to DNS."""
-    return netpolicy.plaintext_remote(url, localhost_names=False)
+    """Apply the same plain HTTP restrictions as connected CI."""
+    return netpolicy.plaintext_remote(url)
 
 
 def add_arguments(parser):
@@ -704,6 +716,9 @@ def add_arguments(parser):
                              "(default: CRAB_ENGINE_MANIFEST)")
     parser.add_argument("--network-policy", action="append", default=[], type=Path, metavar="FILE",
                         help="network policy for the server, git sources and the scan subprocess (repeatable)")
+    parser.add_argument("--engine-policy", action="append", default=[], type=Path, metavar="FILE",
+                        help="engine discovery policy for every scan subprocess (repeatable; added to the system "
+                             "policy and CRAB_ENGINE_POLICY)")
 
 
 def scan_roots(values):
@@ -742,11 +757,16 @@ def run(args):
     try:
         roots = scan_roots(args.scan_root)
         git_hosts = parse_git_hosts(",".join(args.git_host) if args.git_host else os.environ.get("CRAB_GIT_HOSTS"))
+        # Scans run in a private working directory: policy files become absolute paths now.
+        engine_policies = [Path(os.path.abspath(path)) for path in args.engine_policy]
+        engine_policy = enginepolicy.load(engine_policies)
         manifest = args.engine_manifest or os.environ.get(integrity.ENVIRONMENT) or None
         if manifest:
-            # An unusable manifest is a configuration error: refuse to claim jobs that would all fail.
             manifest = os.path.abspath(manifest)
-            integrity.load(manifest, platform=engines.current_platform())
+        # An unusable manifest or engine policy is a configuration error: refuse to claim jobs that would all fail.
+        effective = engine_policy.manifest_path(manifest)
+        if effective:
+            engine_policy.check_manifest(integrity.load(effective, platform=engines.current_platform()))
         policy = netpolicy.load(args.network_policy)
         # A refused server is a configuration error: fail at startup instead of retrying forever.
         policy.check(args.server.rstrip("/") + "/api/v1", "server")
@@ -758,7 +778,8 @@ def run(args):
               "http", file=sys.stderr)
     worker = Worker(Client(args.server, token, policy=policy), name, allow_git=args.allow_git, scan_roots=roots,
                     git_hosts=git_hosts, timeout=max(1, args.timeout), policy=policy,
-                    policy_files=[path.absolute() for path in args.network_policy], engine_manifest=manifest)
+                    policy_files=[path.absolute() for path in args.network_policy], engine_manifest=manifest,
+                    engine_policies=engine_policies)
     stopping = threading.Event()
     if threading.current_thread() is threading.main_thread():
         def stop(signum, _frame):

@@ -6,6 +6,8 @@ report: titles and locations are built from structured fields only.
 import datetime as dt
 from urllib.parse import quote
 
+from ..profiles import STATUSES as PROFILE_STATUSES
+
 # Characters kept as they are in a URL placed inside Markdown. Everything else, including
 # ( ) [ ] < > | \ ` " ' and spaces, is percent-encoded so a crafted URL cannot close the link,
 # start an image, add a title or split a table cell. Existing %XX escapes stay intact.
@@ -269,6 +271,10 @@ def violation_text(violation, policy):
         return f"{count} open {level} findings exceed the limit of {violation.get('limit')}"
     if gate.startswith("image_origin:"):
         return f"{count} open image vulnerabilities with {gate.split(':', 1)[1]} origin exceed the configured threshold"
+    if gate.startswith("profile:"):
+        name, _, unit = gate.removeprefix("profile:").rpartition(":")
+        what = "with findings" if unit == "findings" else "with insufficient evidence"
+        return f"profile {name}: {count} controls {what} exceed the limit of {violation.get('limit')}"
     if gate == "severity":
         return f"{count} open findings at or above {policy.get('minimum_severity')}"
     return f"{count} {GATE_LABELS.get(gate, gate)}"
@@ -345,6 +351,18 @@ def complete_inputs(imports):
     return sum(entry["status"] in ("complete", "imported") and not coverage_gap(entry) for entry in imports)
 
 
+def input_metrics(report):
+    """Count engine runs and imports separately from built-in scopes in every summary."""
+    imports = report.get("imports", [])
+    done = complete_inputs(imports)
+    text = f"{done} of {len(imports)} inputs complete"
+    scopes = [*report.get("container_coverage", {}).values(), *report.get("parser_coverage", {}).values()]
+    limited = sum(builtin_gap(scope) for scope in scopes if scope["reasons"] != ["no_image_archive"])
+    if limited:
+        text += f"; {limited} built-in scope{'s' if limited != 1 else ''} partial or skipped"
+    return {"complete_inputs": done, "input_count": len(imports), "input_summary": text}
+
+
 def builtin_gap(scope):
     """A built-in scope that had applicable files but did not evaluate all of them."""
     return scope["status"] == "partial" or (scope["status"] == "skipped" and scope["reasons"] != ["not_applicable"])
@@ -352,7 +370,8 @@ def builtin_gap(scope):
 
 def builtin_gaps(report):
     scopes = list(report.get("parser_coverage", {}).items())
-    # Compose without PyYAML is skipped like a parser family; other container scopes report errors instead.
+    # Compose without PyYAML is skipped like a parser family; other container scopes report errors instead. A
+    # Dockerfile whose final stage inherits its user is partial without an error, and deliberately not a gap.
     compose = report.get("container_coverage", {}).get("compose")
     if compose and "parser_not_installed" in compose["reasons"]:
         scopes.append(("compose", compose))
@@ -464,6 +483,7 @@ def inventory_summary(report):
         "components": len(components),
         "direct": sum(1 for c in components if c.get("direct") is True),
         "transitive": sum(1 for c in components if c.get("direct") is False),
+        "unknown": sum(1 for c in components if c.get("direct") is None),
         "with_findings": sum(1 for c in components if c.get("observations")),
         "licenses": sorted(licenses.items(), key=lambda item: (-item[1], item[0])),
     }
@@ -545,6 +565,44 @@ def platform_rows(report):
     return rows
 
 
+PROFILE_STATUS_LABELS = {"findings": "Findings", "no_findings_in_scope": "No findings in scope",
+                         "insufficient_evidence": "Insufficient evidence", "manual_review": "Manual review",
+                         "unsupported": "Unsupported"}
+
+
+def profile_evidence(item):
+    """CRAB text for one evidence record a control result rests on."""
+    if "scope" in item:
+        return f"{item['scope']} scope complete (targets: {item['targets']})"
+    if "runtime" in item:
+        return f"Docker Bench {item['runtime']} PASS on {item['target']}"
+    return f"every requested image read (images: {item['targets']})"
+
+
+def profile_views(report):
+    """Evaluated profiles with their controls grouped by status, in status order."""
+    views = []
+    for profile in report.get("profiles") or ():
+        source = profile["source"]
+        groups = []
+        for status in PROFILE_STATUSES:
+            rows = [{"id": c["id"], "topic": c["topic"], "assessment": c["assessment"], "findings": len(c["findings"]),
+                     "suppressed": c["suppressed"], "evidence": "; ".join(map(profile_evidence, c["evidence"])),
+                     "gaps": ", ".join(c["evidence_gaps"]), "remediation": c["remediation"]}
+                    for c in profile["controls"] if c["status"] == status]
+            if rows:
+                groups.append({"label": PROFILE_STATUS_LABELS[status], "rows": rows})
+        views.append({"id": profile["id"], "title": profile["title"], "revision": profile["revision"],
+                      "sha256": profile["sha256"], "notice": profile["notice"],
+                      "statement": profile["summary"]["statement"],
+                      "source": f"{source['name']} {source.get('version') or source.get('commit')}",
+                      "url": source["url"],
+                      "counts": [[PROFILE_STATUS_LABELS[status], str(profile["summary"][status])]
+                                 for status in PROFILE_STATUSES],
+                      "groups": groups})
+    return views
+
+
 def build(report, generated_at=None):
     """Everything the renderers share, computed once."""
     return {
@@ -553,8 +611,7 @@ def build(report, generated_at=None):
         "signals": signals(report),
         "policy": policy_summary(report),
         "coverage": coverage(report),
-        "complete_inputs": complete_inputs(report["imports"]),
-        "input_count": len(report["imports"]),
+        **input_metrics(report),
         "frameworks": list(framework_rows(report["imports"])),
         "coverage_complete": coverage_complete(report),
         "platforms": platform_rows(report),
@@ -565,4 +622,5 @@ def build(report, generated_at=None):
         "inventory": inventory_summary(report),
         "comparison": report.get("comparison"),
         "errors": list(report.get("errors") or ()),
+        "profiles": profile_views(report),
     }

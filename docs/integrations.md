@@ -19,7 +19,7 @@ crab-risk-scan scan "$TARGET" --engines none --bandit bandit.json --sarif codeql
 | `none` | Built-in rules and saved-report imports only. |
 | `NAME[,NAME]` | Runs only the named engines: `opengrep`, `bandit`, `gitleaks`, `checkov`, `shellcheck`, `psscriptanalyzer`, `trivy`, `trivy-image` and `osv-scanner`. `osv` is accepted for `osv-scanner`, its producer name. A missing engine is `failed`. `trivy-image` requires `--image` or `--image-archive`. `auto`, `all` and `none` cannot be combined with names. An unknown name exits 2 without a report. |
 
-An engine without matching files is `skipped` with reason `not_applicable` in every mode.
+An engine without matching files is `skipped` with reason `not_applicable` in every mode. An [engine discovery policy](#engine-discovery-policy) decides where engines may come from; it never changes which engines a selection asks for.
 
 The `osv` alias applies only to engine selection (`--engines`, job and schedule options, CI template inputs). `engines install --engine` and `--engine-path` take the tool name `osv-scanner`, and reports record the import with producer `osv`.
 
@@ -27,8 +27,8 @@ The `osv` alias applies only to engine selection (`--engines`, job and schedule 
 |---|---|---|
 | `complete` | The engine finished and its report was imported | |
 | `partial` | The engine or its report flagged unparsed files. Findings are kept. The report lists a `producer_partial` error. | |
-| `failed` | No usable report. The report lists a `producer_failed` or `invalid_report` error. | `not_installed`, `invalid_engine_path`, `exit_status`, `timeout`, `launch_failed`, `missing_report`, `invalid_report[.DETAIL]` ([details](#reason-identifiers)), `database_missing`, `cache_inside_target`, `work_dir_inside_target`, `execution_policy`, `execution_policy_unreadable` ([PowerShell execution policy](#powershell-execution-policy)) |
-| `skipped` | The engine did not run, and no error is recorded | `not_applicable`, `not_installed` (auto), `no_packages` (OSV exit 128) |
+| `failed` | No usable report. The report lists a `producer_failed` or `invalid_report` error. | `not_installed`, `invalid_engine_path`, [engine policy reasons](#engine-discovery-policy) (`engine_location_unapproved`, `engine_link_escapes`, `engine_unprotected`, `version_not_approved`, `version_mismatch`), `exit_status`, `timeout`, `launch_failed`, `missing_report`, `invalid_report[.DETAIL]` ([details](#reason-identifiers)), `database_missing`, `cache_inside_target`, `work_dir_inside_target`, `execution_policy`, `execution_policy_unreadable` ([PowerShell execution policy](#powershell-execution-policy)) |
+| `skipped` | The engine did not run, and no error is recorded | `not_applicable`, `not_installed` (auto), `engine_location_unapproved` (auto, found only outside the approved roots), `no_packages` (OSV exit 128) |
 
 ## Engines
 
@@ -55,19 +55,21 @@ Every engine run uses these controls:
 
 | Control | Implementation |
 |---|---|
-| Executable | Found through `--engine-path NAME=/abs/path`, then `CRAB_ENGINE_DIR`, then absolute `PATH` entries. An executable inside the scanned directory is always rejected. On Windows only `.exe` files are accepted. In strict mode, only the verified installation from the [engine manifest](#engine-integrity-manifest) runs. |
-| Environment | Allow-list of system variables. `PATH` loses relative entries and entries inside the target. `HOME`, `USERPROFILE`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `TMP` and `TEMP` point into a private directory. Telemetry and update checks are off. PSScriptAnalyzer runs also receive the operator's PowerShell execution policy (see below). |
+| Executable | Found through `--engine-path NAME=/abs/path`, then `CRAB_ENGINE_DIR`, then absolute `PATH` entries. An executable inside the scanned directory is always rejected. On Windows only `.exe` files are accepted. In strict mode, only the verified installation from the [engine manifest](#engine-integrity-manifest) runs. Under a `managed` or `strict` [engine discovery policy](#engine-discovery-policy), only approved installations in the policy's roots run, and `CRAB_ENGINE_DIR` and `PATH` are ignored. |
+| Environment | Allow-list of system variables. `PATH` loses relative entries and entries inside the target; under a `managed` or `strict` engine policy it is only the approved roots' `bin` folders and the system folders. `HOME`, `USERPROFILE`, `XDG_*`, `APPDATA`, `LOCALAPPDATA`, `TMP` and `TEMP` point into a private directory. Telemetry and update checks are off. PSScriptAnalyzer runs also receive the operator's PowerShell execution policy (see below). |
 | Working directory | A fresh private directory outside the target, so engines never load configuration from the target as their cwd |
 | Input and output | stdin is closed. stderr is discarded because diagnostics can quote source. Reports are written to the private directory and deleted after the scan, unless `--keep-raw DIR` [keeps a copy](#keeping-raw-engine-reports). |
 | Limits | `--engine-timeout` (default 900 seconds) is one deadline for all of an engine's commands, including ShellCheck batches. Expiry kills the process tree. On POSIX, CPU time, core dumps (0) and file size (4 GiB) are also limited. |
 
-`crab-risk-scan engines` lists each engine with its pinned version, resolved path, detected version and status (`ok`, `version_mismatch`, `not_installed`). `--json` prints the same records. Check the detected versions on the offline host: a successful version probe during `scan` does not enforce the lock against other executables discovered on `PATH`. `--engine-manifest FILE` verifies the recorded engines instead of searching. Statuses are then also `not_in_manifest`, `integrity_failed`, `manifest_outdated` or `version_unknown`, and a recorded engine that fails makes the command exit 2.
+`crab-risk-scan engines` lists each engine with its pinned version, resolved path, detected version and status (`ok`, `version_mismatch`, `not_installed`). `--json` prints the same records. Check the detected versions on the offline host: a successful version probe during `scan` does not enforce the lock against other executables discovered on `PATH`. `--engine-manifest FILE` verifies the recorded engines instead of searching. Statuses are then also `not_in_manifest`, `integrity_failed`, `manifest_outdated` or `version_unknown`, and a recorded engine that fails makes the command exit 2. Under a `managed` or `strict` [engine policy](#engine-discovery-policy) (`--engine-policy FILE`), only approved installations are probed, and an engine that is found but refused (`engine_location_unapproved`, `engine_link_escapes`, `engine_unprotected`, `version_not_approved`, and with a manifest `version_mismatch`) makes the command exit 2.
 
 ### PowerShell inputs
 
 The engine and the standalone exporter use literal paths, including brackets in directory and file names. They skip symbolic links, junctions, other reparse points and the `.git`, `.hg` and `.svn` directories. On Unix, PowerShell can interpret a backslash in a name as a path separator. The exporter refuses such a directory or PowerShell file to avoid selecting a different path.
 
 The engine selects [eight rules](detection-rules.md#psscriptanalyzer-1240--powershell-psscriptanalyzer). The standalone command below defaults to `PSAvoidUsingPlainTextForPassword`. To select more rules, pass a comma-separated list with `-Rules`. Both modes include diagnostics suppressed by a script's `SuppressMessageAttribute`. CRAB evaluates them like any other finding, so use a reviewed CRAB exception to accept one. Saved JSON can only supply the diagnostics its producer exported.
+
+The live engine passes `-IncludeTargetCount` to the exporter. Its JSON object has a `targets` count of script paths passed to the analyzer and a `results` array of diagnostics. The standalone command defaults to the original diagnostic array. CRAB accepts both forms with `--psscriptanalyzer` and reports the count as unknown for arrays.
 
 ### PowerShell execution policy
 
@@ -257,7 +259,90 @@ A refused Syft adds the error `sbom_integrity_failed`, `sbom_not_in_manifest` or
 
 **Refreshing.** Rerun `engines install --manifest FILE` on the staging host after upgrading CRAB (changed lock entries show as `manifest_outdated`), the Python that ran the install (pip engines record their base interpreter), or PowerShell. Transfer the installation and the manifest together to the same absolute paths, then run `crab-risk-scan engines --engine-manifest FILE` on the target host.
 
-**Limits.** The trusted base is CRAB's own package, the Python interpreter and its standard library, the operating system, and `/bin/sh`, which runs the POSIX pip launchers. Verification detects changes made before each launch, including files and folders that others gained write access to after installation. Rechecking folder protection narrows the window between the check and the launch but does not close it: the two are not atomic, so an account that can change the installation can still replace a file in between, and nothing stops a writer that changes files while an engine runs. A Checkov or PowerShell verification hashes hundreds of megabytes before each launch. `--mojo-grammar` loads an operator-supplied parser library outside this guarantee. Approved installation roots and discovery policy are tracked in [#93](https://github.com/jarhu/crab-risk-scan/issues/93).
+**Limits.** The trusted base is CRAB's own package, the Python interpreter and its standard library, the operating system, and `/bin/sh`, which runs the POSIX pip launchers. Verification detects changes made before each launch, including files and folders that others gained write access to after installation. Rechecking folder protection narrows the window between the check and the launch but does not close it: the two are not atomic, so an account that can change the installation can still replace a file in between, and nothing stops a writer that changes files while an engine runs. A Checkov or PowerShell verification hashes hundreds of megabytes before each launch. `--mojo-grammar` loads an operator-supplied parser library outside this guarantee unless an [engine discovery policy](#engine-discovery-policy) pins its digest. Approved installation roots, pinned manifests and approved versions come from the [engine discovery policy](#engine-discovery-policy).
+
+## Engine discovery policy
+
+An engine discovery policy decides where external engines may come from, which versions may run and which Mojo grammar libraries CRAB may load. Without a policy file nothing changes. The policy applies to `scan`, `ci`, `sbom`, `engines`, `db update` and every worker scan, before any version probe, scan command, Syft run or database update.
+
+```json
+{"version": 1, "discovery": "managed", "roots": ["/opt/crab/engines", "/usr"],
+ "versions": {"trivy": ["0.76.2"], "syft": ["1.32.0"]},
+ "mojo_grammar": ["<sha256 hex>"]}
+```
+
+```json
+{"version": 1, "discovery": "strict", "roots": ["/opt/crab/engines", "/opt/microsoft/powershell/7"],
+ "manifest": "/etc/crab-risk-scan/engines-manifest.json"}
+```
+
+| Key | Meaning |
+|---|---|
+| `version` | `1` |
+| `discovery` | `auto`: today's discovery. `managed`: only approved installations under `roots`. `strict`: `managed` plus the verified [engine manifest](#engine-integrity-manifest) for every engine. Required. |
+| `roots` | `managed` and `strict` only, required: at most 64 absolute, normalized local folders that are not links, junctions or aliases themselves. `[]` approves nothing, so no external engine runs on this host. |
+| `versions` | `managed` and `strict` only. Omitted: no restriction (strict still runs only the pinned version). Present: only the listed tools and versions run; `{}` approves no tool and `"trivy": []` blocks Trivy. Keys are tool names (`osv-scanner`, not `osv`). |
+| `manifest` | `strict` only: absolute path of the engine manifest every strict scan uses. |
+| `mojo_grammar` | `managed` and `strict` only: approved SHA-256 digests (lowercase hex) of `--mojo-grammar` libraries. |
+
+Policy files follow [`engine-policy-v1.schema.json`](../crab_risk_scan/schemas/engine-policy-v1.schema.json) and are strict JSON of at most 64 KiB: unknown keys, duplicate keys and non-finite numbers are refused. Errors name the source (`system engine policy`, `CRAB_ENGINE_POLICY`, `--engine-policy N`) and a fixed problem, never a path or file content.
+
+**Sources and precedence.** Every policy that is loaded applies; later sources can only narrow.
+
+| Source | Role |
+|---|---|
+| `/etc/crab-risk-scan/engine-policy.json`; Windows `%ProgramData%\crab-risk-scan\engine-policy.json` (known-folder API, not the environment) | The operator's policy, opened like the [system network policy](network.md): on POSIX every folder on its path and the file must belong to root or to you and must not be writable by others; on Windows no link, junction or reparse point on its path. Missing means none; an unreadable or invalid file exits 2. |
+| `CRAB_ENGINE_POLICY` (one absolute path), `--engine-policy FILE` (repeatable) on `scan`, `ci`, `sbom`, `engines`, `db update` and `worker` | Narrow only. Refused (exit 2) inside the scanned directory and, for `ci`, inside the CI workspace. Network and device paths are refused before any access. |
+| Effective policy | The strictest mode wins (`auto` < `managed` < `strict`). A location is approved only inside a root of every policy that lists roots, a version only if every policy that lists `versions` approves it, a grammar only if every policy that lists `mojo_grammar` lists its digest. Policies that name `manifest` must name the same file. |
+| `--engine-manifest`, `CRAB_ENGINE_MANIFEST` | Without a policy or under `auto`: unchanged. Under `managed` or `strict` with a policy `manifest`: absent or the same file, else exit 2. Without a policy `manifest`: used as before, and its installation and PowerShell folders must be approved. `strict` without a manifest from any source exits 2 before discovery (`strict engine policy requires an engine manifest`). |
+| `--engine-path`, `sbom --syft` | `managed`: used only if approved; otherwise the engine is blocked, without falling back to a search. With a manifest: refused as before. |
+| `CRAB_ENGINE_DIR`, `PATH` | `managed` and `strict`: ignored for discovery; an engine found only there is reported as `engine_location_unapproved` and never run. `auto`: unchanged. |
+| Repository files, CI `args`, `CRAB_EXTRA_ARGS` | Can add narrowing policies or choose among approved installations, never widen. A workflow that the repository controls can still choose another image or leave out a mount: enforcement needs an operator-controlled image, runner or required workflow (see below). |
+
+**Managed discovery.** CRAB searches the approved roots in policy order, system policy first: `ROOT/bin/<executable>` for each engine, `ROOT/bin/pwsh` or `ROOT/pwsh` for PowerShell (the archive layout), and the module only at `ROOT/modules/PSScriptAnalyzer/<pinned>/PSScriptAnalyzer.psd1`; the user's and the system's module folders are not searched. `engines install --dest ROOT` writes this layout. Every candidate is approved before it is chosen, so a refused candidate cannot hide a later approved one. Approval, repeated before every launch:
+
+- the path is local, absolute and normalized, and lies inside a root of every policy with roots;
+- Windows: no component of the path, the folders above the root included, is a link, junction or other reparse point, and the canonical path stays inside the root, so short (8.3) and case aliases cannot leave it;
+- POSIX: a link is followed only when its target stays inside the same root (Homebrew-style `bin/x -> ../Cellar/x/...` works); the root and every folder above it belong to root or to you and are not writable by others (sticky folders excepted); every folder below the root and the file belong to root or to you and are not writable by group or others;
+- the file is a regular executable (`.exe` on Windows; `.psd1` for the module). A pip engine's `ROOT/venvs/<engine>` folder, when present, must be approved too.
+
+The engine child's `PATH` is the approved roots' `bin` folders followed by `/bin:/usr/bin` on POSIX, or `%SystemRoot%\System32` and `%SystemRoot%` on Windows.
+
+**Versions.** `managed`: the probe runs only an approved executable; a probed version that a `versions` policy does not approve fails the engine with `version_not_approved`, and the scan command never starts. With a manifest (`strict`, or `managed` with a manifest): before any probe, the record's version must be the pinned version (`manifest_invalid` otherwise) and a `versions` policy must approve it (`version_not_approved`, nothing runs); after the probe, the probed version must be the pinned version (`version_mismatch`). Without a policy, #92's behaviour is unchanged.
+
+**Mojo grammar.** Under `managed` or `strict`, `--mojo-grammar` is refused (exit 2) unless the policy lists approved digests, also with `--engines none`. CRAB reads the library once (local regular file, at most 64 MiB), checks its SHA-256 and loads a copy of the checked bytes from a new private folder; it never loads the operator's path. On Windows the loaded copy stays in that private temporary folder until the next cleanup.
+
+**Status and exit codes** (policy `managed` or `strict`):
+
+| Situation | `--engines auto` | `all` or named engines |
+|---|---|---|
+| No matching files | skipped, `not_applicable` | skipped, `not_applicable` |
+| No candidate in the roots or elsewhere | skipped, `not_installed` | failed, `not_installed`, exit 2 |
+| Candidate only outside the roots (`--engine-path`, `CRAB_ENGINE_DIR`, `PATH`) | skipped, `engine_location_unapproved` | failed, `engine_location_unapproved`, exit 2 |
+| Candidate in a root that fails approval | failed, `engine_link_escapes` or `engine_unprotected`, exit 2 | failed, exit 2 |
+| Approved executable selected, but its version cannot be read and `versions` or a manifest requires it | failed, `version_unknown`, exit 2 | failed, `version_unknown`, exit 2 |
+| Version not approved, or probe differs from the pinned version | failed, `version_not_approved` or `version_mismatch`, exit 2 | failed, exit 2 |
+| Strict: engine not in the manifest | skipped, `not_in_manifest` | failed, `not_in_manifest` |
+| Strict: integrity failure | failed, as in [strict mode](#engine-integrity-manifest) | failed |
+
+`--engines none` discovers no engines; only `--mojo-grammar` and Syft follow the policy. A blocked Syft (`--sbom`, `.cdx.json` or `.spdx.json` outputs, `--image-sbom`, the `sbom` command) adds the error `sbom_<reason>`, for example `sbom_engine_location_unapproved`; the report files are still written and the scan exits 2. Archive Trivy under `auto` is skipped for `engine_location_unapproved` like `not_installed`. `db update` exits 2 when Trivy is blocked. `ci --no-fail` still exits 2. In `ci`, an invalid or refused policy writes `crab-run.json` with `scan_error: engine_policy_invalid`, and an active policy adds the console line `Engine policy: managed` (or `auto`, `strict`). `engines install` stays a trusted staging operation and ignores the policy. Report schema 3 is unchanged: the new reasons are identifiers in existing fields.
+
+**Trusted base and limits.** `managed` checks location and protection, not content; `strict` also verifies every file against the manifest, and approves the PowerShell runtime folder and the base interpreter of each virtual environment. The trusted base is the operating system, `/bin/sh` (POSIX pip launchers), CRAB's own package and interpreter, and, in `managed`, the base interpreter of a pip engine's virtual environment. Approval and launch are not atomic: on POSIX `engine_guard.py` starts the engine by path after the check, so an account that can change an installation can still swap a file in between. The strong guarantee needs installations owned by root or an administrator and read-only for the scanning account, including Windows ACLs, which CRAB does not inspect. A worker scan inherits the worker's environment, which belongs to the same operator.
+
+**Where enforcement lives.** A repository can always run a different image or omit a mounted file, so put the policy where the repository cannot change it: an operator-controlled scanner image, a self-hosted runner, or a required workflow. For example:
+
+```dockerfile
+FROM ghcr.io/jarhu/crab-risk-scan:VERSION
+USER root
+# Record the image's engines, then bake a strict policy that every scan in this image follows.
+RUN mkdir -p /etc/crab-risk-scan \
+ && crab-risk-scan engines install --dest /opt/crab/engines --manifest /etc/crab-risk-scan/engines-manifest.json \
+ && printf '%s\n' '{"version": 1, "discovery": "strict", "roots": ["/opt/crab/engines", "/usr"],' \
+      ' "manifest": "/etc/crab-risk-scan/engines-manifest.json"}' > /etc/crab-risk-scan/engine-policy.json
+USER 10001:10001
+```
+
+`/usr` is listed because the pip engines' virtual environments link to the image's Python under `/usr/local`. Check the result with `crab-risk-scan engines` in the image.
 
 ## Offline databases
 
@@ -321,7 +406,7 @@ If a supplied trace is malformed, refers outside the checkout, or lacks a source
 
 | File | Schema | Purpose |
 |---|---|---|
-| `--policy` | [policy-v1](../crab_risk_scan/schemas/policy-v1.schema.json) | Severity threshold, gates (secrets, malicious, KEV, EPSS, licenses, counts), new-only mode, disabled rules, severity overrides, license allow and deny lists |
+| `--policy` | [policy-v1](../crab_risk_scan/schemas/policy-v1.schema.json) | Severity threshold, gates (secrets, malicious, KEV, EPSS, licenses, counts), new-only mode, disabled rules, severity overrides, license allow and deny lists, [policy profile thresholds](profiles.md#thresholds) |
 | `--exceptions` | [exceptions-v2](../crab_risk_scan/schemas/exceptions-v2.schema.json) | Per-fingerprint `accepted`, `false_positive` or `not_affected` status with reviewer, reason, optional expiry and ticket |
 | `--epss`, `--kev` | Offline EPSS CSV (optionally gzip) and CISA KEV JSON | Enrichment that drives the `epss` and `kev` gates |
 | `--new-since` | A previous schema-3 report of the same repository URL and target | Marks new, unchanged, fixed and unverified findings. A baseline without the scan's repository URL or target leaves every finding new ([trusted baselines](ci.md#trusted-baselines)) |
@@ -330,11 +415,13 @@ Credential findings (all `secrets` findings, Bandit B105, B106 and B107, and `cr
 
 `--fail-on LEVEL|none` overrides only the severity threshold, not the independent gates. By default every unsuppressed finding (including `kind: review`) fails. Set `include_review` to `false` to keep review findings visible but exclude them from gates. `crab-risk-scan gate REPORT.json [--policy ...]` re-evaluates a saved report. Exit status is 2 when the report has errors, 1 when the policy fails and 0 otherwise.
 
+The optional policy `profiles` object sets thresholds for opt-in [policy profiles](profiles.md): `{"cis-docker-1.6.0": {"revision": 1, "findings": {"severity": "medium", "max": 0}, "insufficient_evidence": {"max": 0}, "controls": ["4.1", "5.4"]}}`. Each entry pins the installed mapping revision; another revision, an unknown profile or an unknown control is `invalid_policy` (exit 2). The limits count controls, not findings, and add the violations `profile:<id>:findings` and `profile:<id>:insufficient_evidence` (exit 1). They ignore `fail_on`, `new_only` and `include_review`, and the main gates ignore them. Suppressed findings never count; a disabled mapped rule makes its control `insufficient_evidence`. `--profile ID` evaluates a profile without a threshold; `gate` prints one line per evaluated profile on stderr and keeps the policy JSON on stdout.
+
 ### Credential identity
 
 All `secrets` findings, Bandit B105, B106 and B107, and `crab/CRAB-BUILD-002` need a stable project key **and** readable, exact flagged lines to carry an exception. Generate 32 random bytes per project; store the 64 hexadecimal characters as `CRAB_CREDENTIAL_KEY` in the trusted scanner environment. Keep the key out of repositories, policy files and artifacts. The report carries `credential_identity: hmac-sha256-v1` when CRAB can establish identity, not the key or source line. A missing or malformed key or unreadable source leaves a tracking fingerprint: even a saved exception does not suppress it, and a new-only gate cannot treat it as unchanged.
 
-Use the same key on every scanner producing comparable reports for that project. If the key changes, re-review exceptions and establish a new baseline. With comparable producer coverage, comparing an older keyed scan to a scan without that key can report the old credential as `fixed` (history: `resolved`) and the same credential as `new`. Do not accept that as evidence of removal. See [the comparison limitation](https://github.com/jarhu/crab-risk-scan/issues/195) and [migration instructions](roadmap.md#upgrading-stored-scans-and-exceptions).
+Use the same key on every scanner producing comparable reports for that project. If the key changes, re-review exceptions and establish a new baseline. The earlier credential stays unverified when the same producer still reports credentials and key continuity is uncertain. See [the comparison limitation](https://github.com/jarhu/crab-risk-scan/issues/195) and [migration instructions](roadmap.md#upgrading-stored-scans-and-exceptions).
 
 When `scan` or `gate` exits 2 because the report has errors, stderr gets `crab-risk-scan scan: incomplete: N errors` (or `gate:`) and one `  LOCATION: REASON` line per error, at most 20, then `  ... and K more`. LOCATION is the file path, `input N (PRODUCER)` or the producer. Control characters become `?` and each field is cut to 256 characters. Stdout is unchanged. `ci` adds the same lines to its summary.
 
@@ -353,6 +440,7 @@ A rejected report gives `invalid_report.DETAIL` in `imports[].reason` and `error
 | `invalid_path`, `network_path`, `parent_traversal`, `path_outside_target` | A path is malformed, a UNC or device path, contains `..`, or leaves the target |
 | `invalid_trace_path`, `incomplete_data_flow`, `invalid_data_flow_location`, `unsupported_trace_step`, `invalid_trace_endpoints`, `missing_trace_sink` | Malformed trace |
 | `version_mismatch` | The declared producer version differs from the report's |
+| `invalid_psscriptanalyzer_export` | The counted PowerShell export must contain only `results` and a non-negative integer `targets` |
 | `invalid_checkov_summary`, `invalid_checkov_framework`, `unexpected_checkov_framework`, `unexpected_unattributed_checks`, `invalid_dockerfile_resource`, `invalid_resource_address` | Checkov report rejected; `unexpected_checkov_framework` is a framework that was not selected |
 | `unsupported_trivy_document`, `unexpected_archive_image_id`, `ambiguous_manifest_digest`, `expected_vulnerability_report`, `invalid_package_url`, `expected_osv_lockfile` | Trivy or OSV-Scanner report rejected |
 | `unsupported_sarif_version`, `invalid_tool_component`, `invalid_rule_index`, `invalid_artifact_index`, `sarif_result_limit` | SARIF report rejected |
@@ -390,8 +478,9 @@ c++ -shared parser.o scanner.o -o mojo.so
 
 ### Investigating partial coverage offline
 
-An Opengrep reason of `interfile_depth_limit.crab-python-request-sql` means the
-Python request-to-SQL rule reached its call-depth bound. Findings collected before
+An Opengrep reason of `interfile_depth_limit.<rule>` means that cross-file rule
+(`crab-python-request-sql`, `crab-python-request-url` or `crab-python-request-path`)
+reached its call-depth bound. Findings collected before
 the limit remain in the report. From a trusted directory outside the checkout,
 set TARGET to the absolute checkout path and rerun the installed engine at a finite
 depth (six in this example). Keep raw engine output private as it can contain source.

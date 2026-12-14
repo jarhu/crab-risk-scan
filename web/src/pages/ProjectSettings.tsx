@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { MemberPicker } from "../components/MemberPicker";
 import { RemediationSettings } from "../components/RemediationPanel";
 import { useNavigate } from "react-router";
 import type { CreatedToken, ProjectRole, TokenScope } from "../api/types";
@@ -11,8 +12,10 @@ import { useAsync } from "../lib/useAsync";
 
 export function Details() {
   const { project, canMaintain, reloadProject } = useProject();
-  const { api, isAdmin } = useAuth();
+  const { api } = useAuth();
   const navigate = useNavigate();
+  // The project role, read again on every project page, rather than the global role kept from sign-in.
+  const isAdmin = project.role === "admin";
   const [name, setName] = useState(project.name);
   const [repository, setRepository] = useState(project.repository_url ?? "");
   const [branch, setBranch] = useState(project.default_branch ?? "");
@@ -104,22 +107,27 @@ export function Details() {
   );
 }
 
+/** The member list and its controls; only maintainers can read it. */
 function Members() {
-  const { project, canMaintain } = useProject();
-  const { api, isAdmin, user } = useAuth();
+  const { project, reloadProject } = useProject();
+  const { api, user } = useAuth();
+  const isAdmin = project.role === "admin";
   const { data, error, loading, reload } = useAsync(() => api.members(project.key), [project.key]);
   const users = useAsync(() => (isAdmin ? api.allUsers() : Promise.resolve([])), [isAdmin]);
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState<ProjectRole>("viewer");
   const action = useAction();
 
-  async function mutate(work: () => Promise<unknown>) {
-    const done = await action.run(async () => {
-      await work();
-      return true;
-    });
-    if (done) reload();
-    return done;
+  /** Give a member the role `next`, or remove them when it is null. `work` resolves to the member's user ID
+   * as returned by the server. */
+  async function change(next: ProjectRole | null, work: () => Promise<number | string>) {
+    const target = await action.run(work);
+    if (target === undefined) return false;
+    // Maintainers who demote or remove themselves can no longer read the member list: reopen the page with
+    // the role read again, which also drops unsaved edits shown in its fields.
+    if (isAdmin || String(target) !== String(user?.id) || next === "maintainer") reload();
+    else reloadProject({ reopen: true });
+    return true;
   }
 
   const memberIds = new Set((data?.items ?? []).map((m) => String(m.user_id)));
@@ -140,7 +148,7 @@ function Members() {
               <tr>
                 <th scope="col">User</th>
                 <th scope="col">Role</th>
-                {canMaintain ? <th scope="col">Actions</th> : null}
+                <th scope="col">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -151,79 +159,76 @@ function Members() {
                     {String(member.user_id) === String(user?.id) ? <span className="muted"> (you)</span> : null}
                   </td>
                   <td>
-                    {canMaintain ? (
-                      <select
-                        aria-label={`Role for ${member.username}`}
-                        value={member.role}
-                        disabled={action.busy}
-                        onChange={(e) => mutate(() => api.setMember(project.key, member.user_id, e.target.value === "maintainer" ? "maintainer" : "viewer"))}
-                      >
-                        <option value="viewer">viewer</option>
-                        <option value="maintainer">maintainer</option>
-                      </select>
-                    ) : (
-                      member.role
-                    )}
+                    <select
+                      aria-label={`Role for ${member.username}`}
+                      value={member.role}
+                      disabled={action.busy}
+                      onChange={(e) => {
+                        const next = e.target.value === "maintainer" ? "maintainer" : "viewer";
+                        void change(next, async () => (await api.setMember(project.key, member.user_id, next)).user_id);
+                      }}
+                    >
+                      <option value="viewer">viewer</option>
+                      <option value="maintainer">maintainer</option>
+                    </select>
                   </td>
-                  <Can allowed={canMaintain}>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn btn-danger"
-                        disabled={action.busy}
-                        onClick={() => {
-                          if (confirmAction(`Remove ${member.username} from ${project.key}?`)) void mutate(() => api.removeMember(project.key, member.user_id));
-                        }}
-                      >
-                        Remove
-                      </button>
-                    </td>
-                  </Can>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      disabled={action.busy}
+                      onClick={() => {
+                        if (!confirmAction(`Remove ${member.username} from ${project.key}?`)) return;
+                        void change(null, async () => {
+                          await api.removeMember(project.key, member.user_id);
+                          return member.user_id;
+                        });
+                      }}
+                    >
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )
       ) : null}
-      <Can allowed={canMaintain}>
-        <form
-          className="inline-form"
-          onSubmit={async (event) => {
-            event.preventDefault();
-            if (!userId.trim()) return;
-            if (await mutate(() => api.setMember(project.key, userId.trim(), role))) setUserId("");
-          }}
-        >
-          {isAdmin ? (
-            <label className="inline-field">
-              <span>User</span>
-              <select required value={userId} onChange={(e) => setUserId(e.target.value)}>
-                <option value="">Select a user</option>
-                {candidates.map((candidate) => (
-                  <option key={candidate.id} value={String(candidate.id)}>
-                    {candidate.username}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : (
-            <label className="inline-field">
-              <span>User ID</span>
-              <input required inputMode="numeric" maxLength={40} value={userId} onChange={(e) => setUserId(e.target.value)} />
-            </label>
-          )}
+      <form
+        className="inline-form"
+        onSubmit={async (event) => {
+          event.preventDefault();
+          const target = userId.trim();
+          if (!target) return;
+          if (await change(role, async () => (await api.setMember(project.key, target, role)).user_id)) setUserId("");
+        }}
+      >
+        {isAdmin ? (
           <label className="inline-field">
-            <span>Role</span>
-            <select value={role} onChange={(e) => setRole(e.target.value === "maintainer" ? "maintainer" : "viewer")}>
-              <option value="viewer">viewer</option>
-              <option value="maintainer">maintainer</option>
+            <span>User</span>
+            <select required value={userId} onChange={(e) => setUserId(e.target.value)}>
+              <option value="">Select a user</option>
+              {candidates.map((candidate) => (
+                <option key={candidate.id} value={String(candidate.id)}>
+                  {candidate.username}
+                </option>
+              ))}
             </select>
           </label>
-          <button type="submit" className="btn btn-primary" disabled={action.busy}>
-            Add member
-          </button>
-        </form>
-      </Can>
+        ) : (
+          <MemberPicker projectKey={project.key} value={userId} onChange={setUserId} exclude={memberIds} />
+        )}
+        <label className="inline-field">
+          <span>Role</span>
+          <select value={role} onChange={(e) => setRole(e.target.value === "maintainer" ? "maintainer" : "viewer")}>
+            <option value="viewer">viewer</option>
+            <option value="maintainer">maintainer</option>
+          </select>
+        </label>
+        <button type="submit" className="btn btn-primary" disabled={action.busy}>
+          Add member
+        </button>
+      </form>
     </section>
   );
 }
@@ -233,18 +238,15 @@ const PROJECT_SCOPES: { scope: TokenScope; label: string }[] = [
   { scope: "read", label: "Read" },
 ];
 
+/** The project's tokens; only maintainers can list and create them. */
 function ProjectTokens() {
-  const { project, canMaintain } = useProject();
+  const { project } = useProject();
   const { api } = useAuth();
-  const { data, error, loading, reload } = useAsync(
-    () => (canMaintain ? api.tokens({ project: project.key, page_size: 500 }) : Promise.resolve({ items: [], total: 0 })),
-    [project.key, canMaintain],
-  );
+  const { data, error, loading, reload } = useAsync(() => api.tokens({ project: project.key, page_size: 500 }), [project.key]);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<TokenScope[]>(["scan:upload"]);
   const [created, setCreated] = useState<CreatedToken | null>(null);
   const action = useAction();
-  if (!canMaintain) return null;
   const tokens = (data?.items ?? []).filter((token) => token.project === project.key);
 
   return (
@@ -342,13 +344,16 @@ function ProjectTokens() {
 }
 
 export default function ProjectSettings() {
+  const { canMaintain } = useProject();
   return (
     <div>
       <h2>Settings</h2>
       <Details />
       <RemediationSettings />
-      <Members />
-      <ProjectTokens />
+      <Can allowed={canMaintain}>
+        <Members />
+        <ProjectTokens />
+      </Can>
     </div>
   );
 }
