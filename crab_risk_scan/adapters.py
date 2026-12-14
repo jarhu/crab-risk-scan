@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .cvss import base_score, score_severity
 from .evidence import (CATEGORIES, LEVELS, array, cwe_id, cwe_list, fingerprint, flow_path, http_uri, mapping,
                        number, package_url, positive_integer, relative_path, token)
 
@@ -619,13 +620,29 @@ def osv_fixed(advisory, pkg):
     return fixed_version(value)
 
 
-def osv(doc, root):
+def osv_cvss(advisory):
+    # OSV group scores can cover multiple advisories. Only use this advisory's own evidence.
+    rows = advisory.get("severity")
+    if not isinstance(rows, list):
+        return None
+    best = None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("type") != "CVSS_V3":
+            continue
+        vector = row.get("score")
+        score = base_score(vector)
+        if score is not None and (best is None or score > best["score"]):
+            best = {"score": score, "vector": vector, "source": "osv"}
+    return best
+
+
+def osv(doc, root, *, expected_manifests=()):
     groups = array(doc["results"])
     if groups and not any(group["source"]["type"] == "lockfile" for group in groups):
         raise ValueError("expected OSV lockfile")
     result = ImportResult()
     paths = set()
-    manifests = set()
+    manifests = set(expected_manifests)
     for group in groups:
         kind = group["source"]["type"]
         # --all-packages can also emit clean SBOMs and other sources alongside lockfiles.
@@ -651,6 +668,9 @@ def osv(doc, root):
                 hit["aliases"] = sorted({token(a) for a in array(advisory.get("aliases") or [])})
                 if hit["rule"].startswith("MAL-"):
                     hit.update(risk_type="malicious", severity="critical", message=MALICIOUS_MESSAGE)
+                elif hit["severity"] == "unknown" and (cvss := osv_cvss(advisory)):
+                    hit["cvss"] = cvss
+                    hit["severity"] = score_severity(cvss["score"]) if cvss["score"] else "info"
                 cwes = cwe_list(array(specific.get("cwe_ids") or []))
                 if cwes:
                     hit["cwe"] = cwes

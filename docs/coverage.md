@@ -130,7 +130,7 @@ Policy files can override a rule's severity with `rules.severity`, for example `
 | ShellCheck | Code, level, span, `https://www.shellcheck.net/wiki/SC<code>` as `help_uri` |
 | PSScriptAnalyzer | Rule name, severity, extent, the Microsoft Learn rule page for built-in `PS*` rules as `help_uri` |
 | Trivy | Advisory, package, package URL, `CweIDs`, `CVSS` (the `nvd` V3 score and vector, else another vendor with a numeric score), the lowest newer `FixedVersion` for comparable SemVer or dotted numeric lists (prefer matching major and minor, omit ambiguous lists, preserve a single vendor-specific value and never order OS package revisions as SemVer, [#149](https://github.com/jarhu/crab-risk-scan/issues/149)), `PrimaryURL` as `help_uri` |
-| OSV-Scanner | Advisory, aliases, package, package URL, `database_specific.severity`, `database_specific.cwe_ids`. A fixed version requires a matching package, ecosystem and supported `SEMVER` interval for the installed version; a Git commit is not a package upgrade. `MAL-*` advisories become `risk_type: malicious` with severity critical. |
+| OSV-Scanner | Advisory, aliases, package, package URL, `database_specific.severity`, [CVSS v3 fallback](#osv-severity), `database_specific.cwe_ids`. A fixed version requires a matching package, ecosystem and supported `SEMVER` interval for the installed version; a Git commit is not a package upgrade. `MAL-*` advisories become `risk_type: malicious` with severity critical. |
 
 `help_uri` values must use http or https, contain no whitespace or control characters and be at most 2048 characters. Other values are dropped. Built-in rules carry their CWE: CRAB-PY-001 CWE-295, CRAB-CTR-001 CWE-250, CRAB-HTML-001 CWE-319, CRAB-SQL-001 CWE-732, CRAB-BUILD-001 CWE-522, CRAB-BUILD-002 CWE-798, and CRAB-BUILD-003 and 004 CWE-494.
 
@@ -141,5 +141,11 @@ Image reference policy (opt-in): evaluates static Dockerfile FROM/external COPY 
 Image secret review (opt-in): verified regular file content, image configuration and history, including observed deleted/overwritten layer content. Separate coverage is reported; file/aggregate bounds, unknown metadata and unsupported layer formats never establish complete coverage. Does not follow symlinks or decode arbitrary nested archives.
 
 Image signature and provenance policy (opt-in, `image-trust` extra): verifies local Sigstore bundles offline against an operator trusted root and pinned keys and reads BuildKit provenance from verified OCI archives, per image digest. `container_coverage["image-trust"]` counts evaluated images, findings, undetermined reasons and `unbound` bundles (evidence for no scanned image). Docker save archives, missing trust material and unsupported bundles are undetermined, never satisfied. No revocation, TUF refresh or registry lookup; key bundles' log entries are not verified.
+
+### OSV severity
+
+For a missing or unrecognized advisory severity, CRAB uses the highest valid `CVSS_V3` base score in that advisory's `severity` array. The [FIRST equations](https://www.first.org/cvss/v3.1/specification-document) apply to 3.0 and 3.1 vectors. Temporal and environmental metrics do not affect the base score. Package group maxima can belong to a different advisory and are ignored. CRAB preserves `original_severity` and records the selected vector, score and source in `cvss`.
+
+Scores of 0, 0.1–3.9, 4.0–6.9, 7.0–8.9 and 9.0–10 map to `info`, `low`, `medium`, `high` and `critical` respectively. Without usable evidence the severity stays `unknown`. An explicit `--fail-on info` or higher excludes unscored findings and reports the count in `policy.unknown_below_threshold`. Use `--fail-on unknown` to include them.
 
 [Fixture and integration tests](../tests/) · [Producer formats, parsing dependencies and examples](integrations.md) · [Open gaps](roadmap.md#later) · [Release evidence](release-0.3.0.md) · [SARIF specification](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html)

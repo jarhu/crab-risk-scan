@@ -90,6 +90,15 @@ def shell_path(path):
     return posix
 
 
+DOCKER_LOGGER = ('for a in "$@"; do printf "%s\\n" "$a"; done >> "$DOCKER_LOG"\n'
+                 'printf "%s\\n" "--end--" >> "$DOCKER_LOG"\n')
+# A stub image with prefetched databases: `create` prints a container ID and `cp` writes one into the destination.
+SEEDING_DOCKER = DOCKER_LOGGER + ('case "$1" in\n'
+                                  '  create) echo cid0 ;;\n'
+                                  '  cp) mkdir -p "$3/trivy/db" && echo synthetic > "$3/trivy/db/trivy.db" ;;\n'
+                                  'esac\n')
+
+
 class ImagePinningTests(unittest.TestCase):
     def test_dockerfile_bases_and_frontend_are_pinned_by_digest(self):
         self.assertEqual(len(DOCKERFILES), 2)
@@ -212,16 +221,19 @@ class ActionShellTests(unittest.TestCase):
         if not self.bash:
             self.skipTest("POSIX bash not available")
 
-    def run_action(self, extra_env=None, prepare=None):
+    def run_action(self, extra_env=None, prepare=None, *, empty_cache=False, stub=None):
         script = block_after(read(TEMPLATES[1]), r"^      run: \|$", 8)
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             bin_dir, workspace, runner_temp = tmp_path / "bin", tmp_path / "ws", tmp_path / "rt"
             for folder in (bin_dir, workspace, runner_temp):
                 folder.mkdir()
+            if not empty_cache:
+                # A restored cache: the step does not seed it from the image.
+                (runner_temp / "crab-cache" / "trivy" / "db").mkdir(parents=True)
+                (runner_temp / "crab-cache" / "trivy" / "db" / "trivy.db").write_text("synthetic")
             log = tmp_path / "docker.log"
-            write_stub(bin_dir, "docker", 'for a in "$@"; do printf "%s\\n" "$a"; done >> "$DOCKER_LOG"\n'
-                                          'printf "%s\\n" "--end--" >> "$DOCKER_LOG"\n')
+            write_stub(bin_dir, "docker", stub or DOCKER_LOGGER)
             inputs = {name: "" for name in re.findall(r"^        (INPUT_\w+|CRAB_TOKEN|CRAB_CREDENTIAL_KEY): ",
                                                       read(TEMPLATES[1]), re.MULTILINE)}
             env = {**os.environ, **inputs}
@@ -361,6 +373,62 @@ class ActionShellTests(unittest.TestCase):
                     for text in ("\n".join(db + scan), result.stdout, result.stderr):
                         self.assertNotIn(key, text)
 
+    def test_empty_cache_is_seeded_from_the_image_before_the_scan(self):
+        result, calls, workspace, runner_temp = self.run_action(empty_cache=True, stub=SEEDING_DOCKER)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        image = f"ghcr.io/jarhu/crab-risk-scan:{__version__}"
+        self.assertEqual(calls[:3], [["create", image], ["cp", "cid0:/opt/crab/cache/.", f"{runner_temp}/crab-cache/"],
+                                     ["rm", "cid0"]])
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[3][0], "run")
+        self.assertIn("ci", calls[3])
+        # No container process runs for the copy, and nothing from the workspace reaches the cache.
+        for call in calls[:3]:
+            self.assertNotIn("-v", call)
+            self.assertFalse(any(workspace in arg for arg in call), call)
+        self.assertIn("Seeded", result.stdout)
+        self.assertNotIn("::warning", result.stdout)
+
+    def test_image_without_databases_warns_and_still_scans(self):
+        stub = DOCKER_LOGGER + 'if [ "$1" = create ]; then echo cid0; fi\n'
+        for update in ("false", "true"):
+            with self.subTest(update_db=update):
+                result, calls, _, _ = self.run_action({"INPUT_UPDATE_DB": update}, empty_cache=True, stub=stub)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual([call[0] for call in calls[:3]], ["create", "cp", "rm"])
+                self.assertIn("ci", calls[-1])
+                self.assertNotIn("Seeded", result.stdout)
+                self.assertEqual("::warning title=No vulnerability databases::" in result.stdout, update == "false")
+                self.assertEqual(any("db" in call for call in calls), update == "true")
+
+    def test_failed_database_update_warns_and_still_scans(self):
+        stub = DOCKER_LOGGER + 'for a in "$@"; do if [ "$a" = db ]; then exit 2; fi; done\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "output"
+            result, calls, _, _ = self.run_action({"INPUT_UPDATE_DB": "true", "GITHUB_OUTPUT": shell_path(output)},
+                                                  stub=stub)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("::warning title=Database update failed::db update exited 2", result.stdout)
+            self.assertEqual([("db" in call, "ci" in call) for call in calls], [(True, False), (False, True)])
+            self.assertIn("status=0", output.read_text().splitlines())
+
+    def test_refused_inputs_never_seed_the_cache(self):
+        def occupied(tmp):
+            (tmp / "ws" / "results").mkdir()
+            (tmp / "ws" / "results" / "stale.json").write_text("{}")
+            return {"INPUT_OUTPUT_DIR": "results"}
+
+        def policy_inside(tmp):
+            (tmp / "ws" / "network-policy.json").write_text('{"version": 1, "mode": "offline"}')
+            return {"INPUT_NETWORK_POLICY": shell_path(tmp / "ws" / "network-policy.json")}
+
+        cases = {"image-tag": lambda tmp: {"INPUT_IMAGE_TAG": "1.0 --privileged"}, "output-dir": occupied,
+                 "policy inside": policy_inside,
+                 "policy missing": lambda tmp: {"INPUT_NETWORK_POLICY": "/nonexistent/network-policy.json"}}
+        for name, prepare in cases.items():
+            with self.subTest(case=name):
+                result, calls, _, _ = self.run_action(prepare=prepare, empty_cache=True, stub=SEEDING_DOCKER)
+                self.assertEqual((result.returncode, calls), (2, []), result.stdout + result.stderr)
 
 class AzureTemplateTests(unittest.TestCase):
     def test_required_upload_error_fails_with_diagnostics(self):
@@ -430,6 +498,8 @@ class AzureTemplateTests(unittest.TestCase):
                 with self.subTest(mode=mode, key=case), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     log = root / "docker.log"
+                    (root / "crab-cache" / "trivy" / "db").mkdir(parents=True)
+                    (root / "crab-cache" / "trivy" / "db" / "trivy.db").write_text("synthetic")
                     write_stub(root, "docker", 'for a in "$@"; do printf "%s\\n" "$a"; done >> "$DOCKER_LOG"\n'
                                                'printf "%s\\n" "--end--" >> "$DOCKER_LOG"\n'
                                                'echo "{}" > "$CRAB_RESULTS/report.json"\n')
@@ -469,6 +539,8 @@ class AzureTemplateTests(unittest.TestCase):
             root = Path(tmp)
             sources, log = root / "src", root / "docker.log"
             sources.mkdir()
+            (root / "crab-cache" / "trivy" / "db").mkdir(parents=True)
+            (root / "crab-cache" / "trivy" / "db" / "trivy.db").write_text("synthetic")
             write_stub(root, "docker", 'for a in "$@"; do printf "%s\\n" "$a"; done >> "$DOCKER_LOG"\n'
                                        'printf "%s\\n" "--end--" >> "$DOCKER_LOG"\n'
                                        'echo "{}" > "$CRAB_RESULTS/report.json"\n')
@@ -500,6 +572,60 @@ class AzureTemplateTests(unittest.TestCase):
             self.assertIn("outside the sources directory", run.stdout)
             self.assertFalse(log.exists())
 
+    @staticmethod
+    def azure_env(root, **overrides):
+        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], CRAB_TOKEN="",
+                   CRAB_RESULTS=shell_path(root / "results"), AGENT_TEMPDIRECTORY=shell_path(root),
+                   BUILD_SOURCESDIRECTORY=shell_path(root), CRAB_CACHE="", CRAB_PATH=".", CRAB_ENGINES="none",
+                   CRAB_ANNOTATIONS="0", CRAB_UPDATE_DB="False", CRAB_POLICY="", CRAB_EXCEPTIONS="",
+                   CRAB_FAIL_ON="", CRAB_SBOM="False", CRAB_SERVER_URL="", CRAB_REQUIRE_UPLOAD="False",
+                   CRAB_PROJECT="", CRAB_IMAGE="scanner", DOCKER_LOG=str(root / "docker.log"))
+        env.update(overrides)
+        return env
+
+    def test_empty_cache_is_seeded_and_failed_update_warns(self):
+        bash = posix_bash()
+        if not bash:
+            self.skipTest("POSIX bash not available")
+        script = block_after(read(TEMPLATES[0]), r"^      script: \|$", 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_stub(root, "docker", SEEDING_DOCKER + 'for a in "$@"; do if [ "$a" = db ]; then exit 2; fi; done\n'
+                                                        'if [ "$1" = run ]; then echo "{}" > "$CRAB_RESULTS/report.json"; fi\n')
+            run = subprocess.run([bash, "-c", script], cwd=root, env=self.azure_env(root, CRAB_UPDATE_DB="True"),
+                                 capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            calls = [call.splitlines() for call in (root / "docker.log").read_text().split("--end--\n")[:-1]]
+            cache = shell_path(root) + "/crab-cache"
+            self.assertEqual(calls[:3], [["create", "scanner"], ["cp", "cid0:/opt/crab/cache/.", f"{cache}/"],
+                                         ["rm", "cid0"]])
+            self.assertEqual([("db" in call, "ci" in call) for call in calls[3:]], [(True, False), (False, True)])
+            self.assertTrue((root / "crab-cache" / "trivy" / "db" / "trivy.db").is_file())
+            self.assertIn("Seeded", run.stdout)
+            self.assertIn("CRAB database update failed (exit 2)", run.stdout)
+            self.assertIn("CRAB_SCAN_STATUS]0", run.stdout)
+            self.assertIn("CRAB_SCAN_RAN]true", run.stdout)
+
+    def test_publish_steps_run_only_after_the_scan_ran(self):
+        text = read(TEMPLATES[0])
+        for task in ("PublishBuildArtifacts@1", "PublishPipelineArtifact@1"):
+            section = text.split(f"- task: {task}\n", 1)[1].split("\n\n", 1)[0]
+            self.assertIn("condition: and(succeededOrFailed(), eq(variables['CRAB_SCAN_RAN'], 'true'))", section)
+        bash = posix_bash()
+        if not bash:
+            self.skipTest("POSIX bash not available")
+        script = block_after(text, r"^      script: \|$", 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # A results folder left by an earlier step is refused before the scan.
+            (root / "results").mkdir()
+            (root / "results" / "stale.json").write_text("{}")
+            write_stub(root, "docker", SEEDING_DOCKER)
+            run = subprocess.run([bash, "-c", script], cwd=root, env=self.azure_env(root), capture_output=True,
+                                 text=True, timeout=60)
+            self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+            self.assertNotIn("CRAB_SCAN_RAN", run.stdout)
+            self.assertFalse((root / "docker.log").exists())
 
 class JenkinsTemplateTests(unittest.TestCase):
     def test_credential_key_is_bound_for_the_scan_in_both_modes(self):
@@ -612,6 +738,82 @@ class JenkinsTemplateTests(unittest.TestCase):
             self.assertFalse((workspace / "crab-results").exists())
             self.assert_untouched(victim)
 
+    def test_database_stage_seeds_and_updates_without_failing(self):
+        text = read(TEMPLATES[3])
+        self.assertRegex(text, r"(?m)^\s+CRAB_UPDATE_DB = 'false'$")
+        self.assertLess(text.index("stage('CRAB databases')"), text.index("stage('CRAB scan')"))
+        databases = text.split("stage('CRAB databases')", 1)[1].split("stage('CRAB scan')", 1)[0]
+        scan = text.split("stage('CRAB scan')", 1)[1].split("stage('CRAB gate')", 1)[0]
+        # The update runs with the network; a failure is a warning, not an error.
+        self.assertIn(".inside('--entrypoint= -e HOME=/tmp')", databases)
+        self.assertIn("returnStatus: true", databases)
+        self.assertNotIn("--network none", databases)
+        self.assertNotIn("error(", databases)
+        self.assertIn("def cacheDir = crabCacheDir()", databases)
+        self.assertIn("def cacheDir = crabCacheDir()", scan)
+        self.assertIn(".inside(crabContainerArgs())", scan)
+        self.assertEqual(text.count("status = sh("), 1)
+
+    def test_seed_block_copies_only_into_an_empty_cache(self):
+        bash = posix_bash()
+        if not bash:
+            self.skipTest("POSIX bash not available")
+        seed = block_after(read(TEMPLATES[3]), r"sh\(script: '''$", 28)
+        # A single-quoted Groovy string passes the shell text unchanged only without backslashes.
+        self.assertNotIn("\\", seed)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log, cache = root / "docker.log", root / "cache"
+            write_stub(root, "docker", SEEDING_DOCKER)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"], DOCKER_LOG=str(log),
+                       CRAB_CACHE_PATH=shell_path(cache), CRAB_IMAGE="scanner", CRAB_UPDATE_DB="false")
+            run = subprocess.run([bash, "-c", seed], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            calls = [call.splitlines() for call in log.read_text().split("--end--\n")[:-1]]
+            self.assertEqual(calls, [["create", "scanner"], ["cp", "cid0:/opt/crab/cache/.", shell_path(cache) + "/"],
+                                     ["rm", "cid0"]])
+            self.assertTrue((cache / "trivy" / "db" / "trivy.db").is_file())
+            self.assertIn("Seeded", run.stdout)
+            log.unlink()
+            run = subprocess.run([bash, "-c", seed], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertFalse(log.exists())
+            # An image without databases leaves the cache empty and says so.
+            shutil.rmtree(cache)
+            write_stub(root, "docker", DOCKER_LOGGER + 'if [ "$1" = create ]; then echo cid0; fi\n')
+            run = subprocess.run([bash, "-c", seed], cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("WARNING: no vulnerability databases", run.stdout)
+        self.results_guard()
+
+class TemplateConsistencyTests(unittest.TestCase):
+    KNOBS = {TEMPLATES[0]: "updateDb", TEMPLATES[1]: "update-db", TEMPLATES[2]: "CRAB_UPDATE_DB",
+             TEMPLATES[3]: "CRAB_UPDATE_DB"}
+
+    def test_headers_name_the_update_knob_and_the_seeding(self):
+        for template, knob in self.KNOBS.items():
+            with self.subTest(template=template.name):
+                header = []
+                for line in read(template).splitlines():
+                    if line.startswith(("#", "//")):
+                        header.append(line)
+                    elif line.strip():
+                        break
+                header = "\n".join(header)
+                self.assertIn(knob, header)
+                self.assertIn("seeded", header)
+
+    def test_a_failed_database_update_never_stops_the_scan(self):
+        for template in self.KNOBS:
+            with self.subTest(template=template.name):
+                lines = read(template).splitlines()
+                commands = [index for index, line in enumerate(lines)
+                            if "db update --cache-dir" in line and not line.lstrip().startswith(("#", "//"))]
+                self.assertTrue(commands)
+                for index in commands:
+                    following = "\n".join(lines[index:index + 2])
+                    self.assertTrue("||" in following or "returnStatus: true" in following, following)
+
 
 class GitLabCacheTests(unittest.TestCase):
     def setUp(self):
@@ -628,7 +830,7 @@ class GitLabCacheTests(unittest.TestCase):
             "$CI_COMMIT_TAG": "pull",
         })
 
-    def run_scan(self, prepare, *, scenario="clean", gate=False, results="crab-results", inspect=None):
+    def run_scan(self, prepare, *, scenario="clean", gate=False, results="crab-results", inspect=None, ci=None):
         bash = posix_bash()
         if not bash:
             self.skipTest("POSIX bash not available")
@@ -661,6 +863,9 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
                        CRAB_SCAN_PATH=".", CRAB_ENGINES="auto", CRAB_UPDATE_DB="false", CRAB_POLICY="",
                        CRAB_EXCEPTIONS="", CRAB_FAIL_ON="", CRAB_SBOM="false", CRAB_SERVER_URL="",
                        CRAB_PROJECT="", CRAB_EXTRA_ARGS="", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+            for name in ("CI_PIPELINE_SOURCE", "CI_COMMIT_REF_PROTECTED"):
+                env.pop(name, None)
+            env.update(ci or {})
             if scenario == "policy":
                 shutil.copyfile(ROOT / "examples/demo/client.py", project / "client.py")
             env.update(SCENARIO=scenario, CRAB_TEST_PYTHON=shell_path(sys.executable),
@@ -692,14 +897,20 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
         self.git(project, "add", "app.py")
         self.git(project, "commit", "-q", "-m", "init")
 
-    def test_untracked_cache_is_used(self):
-        def prepare(project):
-            self.init(project)
-            (project / ".crab-cache").mkdir()
-            (project / ".crab-cache" / "db").write_text("cached")
+    PROTECTED_PUSH = {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_REF_PROTECTED": "true"}
 
-        result, cache_back, report = self.run_scan(prepare)
+    def prepare_cached(self, project, content="cached"):
+        self.init(project)
+        (project / ".crab-cache").mkdir()
+        (project / ".crab-cache" / "db").write_text(content)
+
+    def test_untracked_cache_is_used(self):
+        def inspect(project):
+            self.assertEqual((project / ".crab-cache" / "db").read_text(), "cached")
+
+        result, cache_back, report = self.run_scan(self.prepare_cached, inspect=inspect, ci=self.PROTECTED_PUSH)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Discarding", result.stdout)
         self.assertTrue(cache_back)
         self.assertTrue(report)
 
@@ -712,8 +923,9 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
             self.init(project)
             (project / ".crab-cache").mkdir()
 
-        result, _, _ = self.run_scan(prepare, scenario="image-cache")
+        result, _, _ = self.run_scan(prepare, scenario="image-cache", ci=self.PROTECTED_PUSH)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Discarding", result.stdout)
 
     def prepare_stale(self, project):
         self.init(project)
@@ -804,6 +1016,49 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
 
                 result, _, report = self.run_scan(self.init, results=results, inspect=inspect)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(report)
+
+    def test_unprotected_pipelines_discard_the_restored_cache(self):
+        # Any pipeline on an unprotected ref can write the unprotected key, so its content is never scanned with.
+        def inspect(project):
+            self.assertFalse((project / ".crab-cache" / "db").exists())
+
+        for source, protected in (("merge_request_event", "true"), ("merge_request_event", "false"),
+                                  ("push", "false"), ("push", "")):
+            with self.subTest(source=source, protected=protected):
+                ci = {"CI_PIPELINE_SOURCE": source, "CI_COMMIT_REF_PROTECTED": protected}
+                result, _, report = self.run_scan(lambda project: self.prepare_cached(project, "planted"),
+                                                  scenario="image-cache", inspect=inspect, ci=ci)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Discarding the restored cache", result.stdout)
+                self.assertTrue(report)
+
+    def test_restored_non_directory_is_discarded_only_outside_protected_refs(self):
+        def prepare(project):
+            self.init(project)
+            (project / ".crab-cache").write_text("planted")
+
+        result, _, report = self.run_scan(prepare, scenario="image-cache",
+                                          ci={"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_REF_PROTECTED": "false"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Discarding the restored cache", result.stdout)
+        self.assertTrue(report)
+
+        result, _, _ = self.run_scan(prepare, ci=self.PROTECTED_PUSH)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("it is not a directory", result.stdout)
+
+    def test_protected_tag_and_schedule_pipelines_keep_the_cache(self):
+        def inspect(project):
+            self.assertEqual((project / ".crab-cache" / "db").read_text(), "cached")
+
+        for source in ("push", "schedule"):
+            with self.subTest(source=source):
+                ci = {"CI_PIPELINE_SOURCE": source, "CI_COMMIT_REF_PROTECTED": "true"}
+                result, cache_back, report = self.run_scan(self.prepare_cached, inspect=inspect, ci=ci)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("Discarding", result.stdout)
+                self.assertTrue(cache_back)
                 self.assertTrue(report)
 
 
@@ -923,6 +1178,34 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("--owner", section)
         self.assertNotIn("--ignore-missing", section)
         self.assertNotRegex(section, r"oci://ghcr\.io/\S+:\d")
+
+
+class CiGuideTests(unittest.TestCase):
+    def test_plain_http_row_matches_the_runner(self):
+        from crab_risk_scan import runner
+
+        guide = read(ROOT / "docs" / "ci.md")
+        rows = re.findall(r"^\| Plain HTTP \|(.*)\|$", guide, re.MULTILINE)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Refused", rows[0])
+        self.assertNotIn("Allowed", rows[0])
+        for host in ("localhost", "127.0.0.1", "::1"):
+            self.assertIn(f"`{host}`", rows[0])
+        for url in ("http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080"):
+            self.assertFalse(runner.base_is_insecure(runner.safe_url(url)), url)
+        for url in ("http://crab.example.com", "http://x.localhost"):
+            self.assertTrue(runner.base_is_insecure(runner.safe_url(url)), url)
+
+    def test_release_steps_tag_the_package_version(self):
+        guide = read(ROOT / "docs" / "ci.md")
+        section = guide[guide.index("### Release settings"):guide.index("## Repository security checks")]
+        tags = re.findall(r"git (?:tag|push origin) (v\S+?)[`\s]", section)
+        self.assertTrue(tags)
+        self.assertEqual(set(tags), {"v<VERSION>"})
+        self.assertIn("crab_risk_scan.__version__", section)
+        workflow = read(ROOT / ".github" / "workflows" / "release.yml")
+        self.assertIn("crab_risk_scan/__init__.py", workflow)
+        self.assertRegex(workflow, r'if \[ "v\$version" != "\$TAG" \]')
 
 
 class RequirementTests(unittest.TestCase):
