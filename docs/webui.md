@@ -18,11 +18,11 @@ The WebUI is a single-page application for the CRAB server. It lives in `web/` (
 | `/projects/:key/jobs` | Jobs | A run form for a server path or git source, with engines, SBOM and fail-on options, and the project's job list. The list refreshes every 3 seconds while a job is queued or running. |
 | `/projects/:key/schedules` | Schedules | Creates, edits, enables, disables and deletes cron schedules, with the next and last run in UTC and the runs skipped because the job queue was full. |
 | `/projects/:key/settings` | Project settings | Project details, members and roles, and project tokens. The scan path is editable by administrators and shown read-only to maintainers. A new token's secret is shown once. |
-| `/admin/users` | Users | Creates, edits, deactivates and deletes users. The form checks the server's limits: usernames of 1 to 64 characters and passwords of 10 to 1024. |
+| `/admin/users` | Users | Creates, edits, deactivates and deletes users. |
 | `/admin/tokens` | Service tokens | Worker, upload and read tokens, either global or bound to a project. A new token's secret is shown once. |
 | `/admin/workers` | Workers and job queue | Worker state and capabilities, plus the job queue for every project with status and project filters. The page refreshes every 5 seconds. |
 
-A paged list that shrinks below the page you are on, for example after you delete the only row of the last page, moves back to its new last page. Worker, member and schedule lists load every page from the server.
+A paged list that shrinks below the page you are on, for example after you delete the only row of the last page, moves back to its new last page. Worker, member and schedule lists load every page from the server. The user form checks the server's limits before sending: usernames of 1 to 64 characters and passwords of 10 to 1024.
 
 The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue.
 
