@@ -3,9 +3,9 @@ import json
 import sys
 from pathlib import Path
 
-from . import engines, netpolicy, pipeline, rawreports, runner
+from . import enginepolicy, engines, integrity, netpolicy, pipeline, profiles, rawreports, report_schema, runner
 from .analysis import cli as analysis_cli
-from .evidence import INVALID, LEVELS, array, load_json, mapping, network_path, validate_saved_flow
+from .evidence import INVALID, LEVELS, load_json, network_path, validate_saved_flow
 from .policy import exit_status, reevaluate
 from .reports import UnsafeOutputError, atomic_write
 from .sbom import SBOM_FORMATS, SbomError, generate
@@ -14,6 +14,9 @@ from .server import cli as server_cli
 
 REPORT_LIMIT = 64 * 1024 * 1024
 STRICT_FAILURES = ("integrity_failed", "manifest_outdated", "manifest_invalid", "version_unknown")
+# Statuses of an engine that a managed or strict engine policy refuses; version_mismatch only with a manifest.
+POLICY_FAILURES = (enginepolicy.UNAPPROVED, enginepolicy.ESCAPES, enginepolicy.UNPROTECTED,
+                   enginepolicy.NOT_APPROVED)
 
 
 def fail(command, message):
@@ -45,8 +48,10 @@ def run_scan(args):
     try:
         result = pipeline.execute(options)
     except (engines.EngineError, OSError, ValueError) as exc:
-        # Like `ci`, echo only a plain ValueError's fixed message. Other errors may carry input or paths.
-        status = fail("scan", runner.plain(str(exc) if type(exc) is ValueError else type(exc).__name__))
+        # Like `ci`, echo only a fixed message: a plain ValueError's or an engine policy or manifest refusal's.
+        # Other errors may carry input or paths, so only their class name is shown.
+        fixed = type(exc) is ValueError or isinstance(exc, (enginepolicy.PolicyError, integrity.IntegrityError))
+        status = fail("scan", runner.plain(str(exc) if fixed else type(exc).__name__))
         if raw_error := getattr(exc, "raw_error", None):
             # --keep-raw also copies a failed scan's raw reports; report a refused copy as on success.
             fail("scan", f"cannot keep raw reports: {runner.plain(raw_error)}")
@@ -68,11 +73,13 @@ def load_report(path):
     report = load_json(path, REPORT_LIMIT)
     if not isinstance(report, dict) or report.get("schema_version") != 3:
         raise ValueError("expected a schema 3 CRAB report")
-    for finding in array(report["findings"]):
-        if "data_flow" in mapping(finding):
-            validate_saved_flow(finding["data_flow"])
     # Re-evaluation links findings to image inventory rows: refuse rows it could not read.
     validate_image_inventories(report)
+    # Re-evaluation and the renderers index the fields the schema requires.
+    report_schema.validate(report)
+    for finding in report["findings"]:
+        if "data_flow" in finding:
+            validate_saved_flow(finding["data_flow"])
     return report
 
 
@@ -124,8 +131,11 @@ def run_gate(args):
     except INVALID as exc:
         return fail("gate", f"cannot read {args.report.name}: {exc}")
     report = reevaluate(report, policy=args.policy, exceptions=args.exceptions, fail_on=args.fail_on,
-                        new_since=args.new_since, epss=args.epss, kev=args.kev)
+                        new_since=args.new_since, epss=args.epss, kev=args.kev, profiles=args.profiles)
     print(json.dumps(report["policy"], indent=2))
+    # stdout stays the policy JSON; one line per evaluated profile goes to stderr.
+    for profile in report.get("profiles", ()):
+        print(f"crab-risk-scan gate: {profiles.summary_line(profile)}", file=sys.stderr)
     status = exit_status(report)
     if status == 2:
         sys.stdout.flush()
@@ -136,12 +146,17 @@ def run_gate(args):
 def run_engines_list(args):
     try:
         paths = dict(args.engine_path)
-        manifest = pipeline.load_engine_manifest(args.engine_manifest, conflicts=bool(paths))
-        rows = engines.describe(paths, manifest=manifest)
+        policy = enginepolicy.load(args.engine_policy)
+        manifest = pipeline.load_engine_manifest(args.engine_manifest, conflicts=bool(paths), policy=policy)
+        rows = engines.describe(paths, manifest=manifest, policy=policy)
     except (engines.EngineError, OSError, ValueError) as exc:
         return fail("engines", exc)
-    # In strict mode a recorded engine that fails verification or its probe fails the listing.
-    failed = manifest is not None and any(row["status"] in STRICT_FAILURES for row in rows)
+    # In strict mode a recorded engine that fails verification or its probe fails the listing, and so does
+    # an engine that a managed or strict engine policy refuses.
+    failures = set(STRICT_FAILURES if manifest is not None else ())
+    if policy.restricts:
+        failures.update(POLICY_FAILURES, (enginepolicy.MISMATCH,) if manifest is not None else ())
+    failed = any(row["status"] in failures for row in rows)
     if args.json:
         print(json.dumps(rows, indent=2))
         return 2 if failed else 0
@@ -168,10 +183,11 @@ def run_db_update(args):
         return fail("db update", "--cache-dir must be outside DIRECTORY")
     try:
         policy = netpolicy.load(args.network_policy)
+        engine_policy = enginepolicy.load(args.engine_policy, target=args.directory)
         manifest = pipeline.load_engine_manifest(args.engine_manifest, args.directory,
-                                                 conflicts=bool(args.engine_path))
+                                                 conflicts=bool(args.engine_path), policy=engine_policy)
         results = engines.update_databases(args.cache_dir, args.directory, engine_paths=dict(args.engine_path),
-                                           policy=policy, manifest=manifest,
+                                           policy=policy, manifest=manifest, engine_policy=engine_policy,
                                            untrusted=rawreports.roots(None, runner.detect_platform().workspace))
     except (engines.EngineError, OSError, ValueError) as exc:
         return fail("db update", exc)
@@ -184,12 +200,14 @@ def run_sbom(args):
         fmt = "spdx-json"
     fmt = fmt or "cyclonedx-json"
     try:
-        manifest = pipeline.load_engine_manifest(args.engine_manifest, args.directory, conflicts=bool(args.syft))
+        policy = enginepolicy.load(args.engine_policy, target=args.directory)
+        manifest = pipeline.load_engine_manifest(args.engine_manifest, args.directory, conflicts=bool(args.syft),
+                                                 policy=policy)
     except ValueError as exc:
         return fail("sbom", exc)
     try:
         document = generate(args.directory, args.syft, [fmt], timeout=args.engine_timeout,
-                            manifest=manifest)[fmt]
+                            manifest=manifest, policy=policy)[fmt]
         data = (json.dumps(document, indent=2) + "\n").encode("utf-8")
         if args.output:
             atomic_write(args.output, data, untrusted=(args.directory,))
@@ -211,6 +229,8 @@ def add_policy_arguments(parser):
     parser.add_argument("--new-since", type=Path, metavar="BASE_REPORT.json", help="mark new and fixed findings")
     parser.add_argument("--epss", type=Path, metavar="FILE", help="offline EPSS CSV (optionally .gz)")
     parser.add_argument("--kev", type=Path, metavar="FILE", help="offline CISA KEV JSON")
+    parser.add_argument("--profile", dest="profiles", type=pipeline.profile_id, action="append", default=[],
+                        metavar="ID", help="evaluate an opt-in control profile (repeatable)")
 
 
 def build_parser():
@@ -251,6 +271,9 @@ def build_parser():
     tools.add_argument("--engine-manifest", type=Path, metavar="FILE",
                        help="verify the recorded engines against this manifest (default: CRAB_ENGINE_MANIFEST); "
                             "exit 2 when one fails")
+    tools.add_argument("--engine-policy", type=Path, action="append", default=[], metavar="FILE",
+                       help="engine discovery policy (repeatable; added to the system policy and CRAB_ENGINE_POLICY); "
+                            "exit 2 when it refuses an engine that is found")
     tools.set_defaults(handler=run_engines_list)
     tool_commands = tools.add_subparsers(dest="engines_command")
     install = tool_commands.add_parser("install", help="download pinned engines with SHA-256 verification")
@@ -277,6 +300,9 @@ def build_parser():
                         metavar="NAME=/abs/path", help="trusted executable for an engine (repeatable)")
     update.add_argument("--engine-manifest", type=Path, metavar="FILE",
                         help="run Trivy only from its verified installation (default: CRAB_ENGINE_MANIFEST)")
+    update.add_argument("--engine-policy", type=Path, action="append", default=[], metavar="FILE",
+                        help="engine discovery policy (repeatable; added to the system policy and "
+                             "CRAB_ENGINE_POLICY)")
     update.add_argument("--network-policy", type=Path, action="append", default=[], metavar="FILE",
                         help="network policy that restricts the downloads (repeatable)")
     update.set_defaults(handler=run_db_update)
@@ -290,6 +316,9 @@ def build_parser():
     inventory.add_argument("--engine-timeout", type=pipeline.positive_int, default=900, metavar="SECONDS")
     inventory.add_argument("--engine-manifest", type=Path, metavar="FILE",
                            help="run Syft only from its verified installation (default: CRAB_ENGINE_MANIFEST)")
+    inventory.add_argument("--engine-policy", type=Path, action="append", default=[], metavar="FILE",
+                           help="engine discovery policy (repeatable; added to the system policy and "
+                                "CRAB_ENGINE_POLICY)")
     inventory.set_defaults(handler=run_sbom)
 
     sub.add_parser("rules", help="print the installed Opengrep rule-pack path").set_defaults(handler=run_rules)

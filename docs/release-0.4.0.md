@@ -1,6 +1,6 @@
 # v0.4.0 release preparation and acceptance ledger
 
-**Proposed candidate; NOT qualified or published.** Last release v0.3.2 (2026-12-06). Analysis snapshot 2026-12-12: [main b002093](https://github.com/jarhu/crab-risk-scan/commit/b002093fcd52d6978a9d5b2b3822ccb1b1eef2bf). [Compare v0.3.2 with main](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...main). Refresh against the final candidate SHA.
+**Candidate pending qualification and publication.** This refresh of [#252](https://github.com/jarhu/crab-risk-scan/pull/252) includes [main at 0ae3872](https://github.com/jarhu/crab-risk-scan/commit/0ae3872f04b4b919e73d95eb6b0bde305269d006). [Compare with the previous source tag, v0.3.2](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...0ae3872f04b4b919e73d95eb6b0bde305269d006). Recheck the final candidate SHA before approving a tag.
 
 ## Release decision and milestones
 
@@ -15,31 +15,32 @@ The next release after v0.3.2 is planned as v0.4.0. New features and changes to 
 
 The v0.4.0 milestone now tracks [release qualification](https://github.com/jarhu/crab-risk-scan/issues/253). The v0.3.3, v0.3.4 and v0.3.5 milestones were closed after their open work moved. Closed issues retained their original milestones.
 
-Keep thematic milestones #2–#7 and #9; reconcile #4 (issue search and milestone counters disagree), #6 and #7 (zero open issues) before closing. Verify #86 and #88 against merged implementations and acceptance criteria. Leave #90 and #93 open until corresponding PRs are reviewed and merged. #100 is not by itself a release gate unless it finds an unacceptable risk. #1 and #8 are historical.
+The [qualification record](https://github.com/jarhu/crab-risk-scan/issues/253) tracks the reconciliation of thematic milestones #4, #6 and #7. Verify #86 (PR #229) and #88 (PR #232) again on the final candidate.
 
 ## Draft release notes (verify at final SHA)
 
 - Offline Docker/OCI archive and multi-platform scans, image reference policies, image secrets, OS lifecycle, layer/base attribution, image baselines, per-image SBOMs and remediation, rendered Compose and saved Docker Bench evidence, build-input and offline signature/provenance checks (#75–#89 where implemented).
 - Monorepo ownership and CODEOWNERS, comparable finding history and remediation deadlines (#39–#41).
 - Dependency paths, npm/Cargo lockfile derivation, Python reachability evidence and upgrade grouping (#42–#44).
-- Optional consented Report Analysis with separate advisory results: OpenAI, Anthropic, Gemini, LiteLLM, OpenRouter and ChatGPT plan sign-in (#60–#66). Original scan findings and gates remain unchanged; ordinary scans remain offline-first. Actual remote eligibility and behavior require qualification.
+- Optional consented Report Analysis with separate advisory results: OpenAI, Anthropic, Gemini, LiteLLM, OpenRouter and [experimental ChatGPT plan sign-in](analysis-providers.md#chatgpt-plan-sign-in-with-chatgpt) (#60–#66). Original scan findings and gates remain unchanged; ordinary scans remain offline-first. Actual remote eligibility and behavior require qualification.
 - Network policy, recorded engine integrity, report-output boundaries, guarded processes, worker hardening and private SQLite storage. Tested guides for system owners, code owners and security teams.
 - New release evidence: attested distributions, checksums, manifest and qualified amd64/arm64 scanner/server image digests (#97). Do not advertise verified published artifacts until the evidence job succeeds.
+- Managed engine discovery (#93, PRs #249 and #299), engine installation fixes (PR #246) and CIS/OWASP policy profiles (#90, PR #251). Confirm behavior on the final build before including these in public notes.
 
-Do not list open CIS/OWASP profile PR #251 or engine discovery policy PR #249 as released until merged and qualified. PR #246 is an open engine-installation security fix.
+## Qualification work
 
-## Blocking work
+[Rehearsal 49036016549](https://github.com/jarhu/crab-risk-scan/actions/runs/49036016549) covered the earlier candidate. The following changes are in the refreshed source. Repeat the checks against the final SHA. Record any unresolved risk, evidence, owner and mitigation in #253 before accepting it.
 
-Reproduce and resolve, or explicitly disposition with evidence, owner and mitigation; no unaccepted high-impact security or misleading gate/coverage behavior may ship.
-
-| Area | Issues / PRs |
-| --- | --- |
-| Authentication, secrets and filesystem isolation | #111, #126, #197, #198, PR #246, #93 / PR #249 |
-| Incorrect resolved findings, false clean reports or gates | #195, #137, #110, #150, #130; assess #125, #127, #131, #134, #148, #151, #152, #140 for silent missing coverage |
-| Common scan failures and version-dependent diagnostics | #108, #235, #236; assess #142 |
-| Delivery / CI usability | #120, #121, #122, [#260](https://github.com/jarhu/crab-risk-scan/issues/260). Assess #138 and #139 for misleading evidence. |
-| Test environment | #200: verify non-root behavior and document root-only skips |
-| Remote features | Verify provider consent, network isolation and original finding preservation. Review actual #226 changes and test real ChatGPT sign-in, scope, model discovery, synthetic inference, renewal, quota denial and sign-out. Verify supported platforms, credential storage, JWT verification and documented limitations. If unavailable, decide on disabling unsupported behavior or explicitly marking experimental scope. No automatic metered fallback. |
+| Area | Included changes | Check before approval |
+| --- | --- | --- |
+| Access and isolation | #111 (PR #263), #125–#127 (PR #256), #197 and #198 (PR #270) | Check login limits, engine isolation and loopback handling in both CI and worker clients. Retest engine trust and version policy. |
+| Comparisons and gates | #195 (PR #282), #110 (PRs #271 and #285), #150 (PR #281) | Verify credential key continuity and invalid saved report rejection. An explicit severity cutoff excludes unknown severity and records `unknown_below_threshold`. |
+| Scan coverage | #137, #235, #236 (PR #255), #130, #148, #151 (PR #262), #108 (PR #258) | Check ignored and development dependencies and Dockerfiles with no explicit final USER. An inherited user can remain unknown. |
+| Missing inputs | #131 (PR #275), #134 (PR #274), #152 (PR #280), #142 (PR #279) | Check missing lockfiles, skipped in-scope files and Python source encodings. Inspect OSV `unevaluated_manifests` separately because the field alone does not change the exit status. |
+| Server evidence | #138 (PR #276), #139 (PR #277), #140 (PR #278) | Check path revision and branch, archived scan time with current triage, worker cache and job summaries. |
+| CI adoption | #120 (PR #273), #121 (PR #272), #122 and #260 | Exercise cold caches and separate protected GitLab caches. Verify [versioned defaults](ci.md#verifying-a-release) against the public tag, files and images after publication. |
+| Test environment | #200 (commit cfa2437) | Retain non-root test coverage. Record skips and required platform checks. |
+| Remote analysis | [Experimental ChatGPT plan support](analysis-providers.md#chatgpt-plan-sign-in-with-chatgpt) | Review consent, network isolation, credential storage, JWT verification and original finding preservation. Keep live usage experimental pending real account checks including scope, model discovery, synthetic inference, renewal, quota denial and sign-out. No automatic metered fallback. |
 
 Defer ordinary UX and feature enhancements to v0.4.1, v0.4.2 or v0.5.0 after triage; do not defer confirmed security or false-negative risks solely because of the old milestone. Freeze unrelated features during qualification.
 
@@ -49,6 +50,16 @@ Defer ordinary UX and feature enhancements to v0.4.1, v0.4.2 or v0.5.0 after tri
 - Upgrade strict schema-validating consumers and receiving server before scanners emitting new optional fields. Recheck baseline identity, coverage, new-only gates and saved reports. New rules and coverage can alter counts and exit codes.
 - Review network/engine trust settings and operator-controlled provider configuration. Use synthetic data for smoke tests.
 - Versioned CI integrations and WebUI package metadata must match package version. Historical guide transcripts are not evidence of v0.4.0 qualification.
+
+### Database rehearsal
+
+With the candidate's server dependencies installed, run the following from the candidate root. The argument must point to a trusted checkout of v0.3.2 (`37e37cdffc07a6a47713e47c20142484d6b36c04`). The test executes Python from both trees.
+
+```sh
+python -I tests/deployment/upgrade.py /path/to/v0.3.2
+```
+
+This runs SQLite in a temporary directory. The PostgreSQL job in `test.yml` also uses a disposable PostgreSQL 17 service with `pg_dump` and `pg_restore`. Both paths seed a synthetic report and exception with v0.3.2, back up the old database, migrate, process history and posture, restart and verify the stored data. The old server must refuse the migrated schema and read the restored backup in a separate database. For an actual rollback, stop writers and restore the matching pre-upgrade database, configuration and secrets together. Rehearse that operational procedure separately.
 
 ## Previous releases
 

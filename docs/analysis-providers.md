@@ -117,6 +117,8 @@ Network policy entry: `{"origin": "https://openrouter.ai", "purposes": ["analysi
 
 ## ChatGPT plan (Sign in with ChatGPT)
 
+> **Experimental in the v0.4.0 candidate.** Live sign-in, scope grants, model discovery, inference, renewal, quota denial and sign-out still need verification with a real account. For evaluation, use synthetic findings and review the outgoing data before consenting. Requests can consume plan usage or credits. There is no automatic fallback to metered API billing.
+
 OpenAI lets open-source, locally run apps use a signed-in user's ChatGPT plan for eligible Responses API requests
 ([Sign in with ChatGPT for open-source apps](https://developers.openai.com/siwc/token-sharing-open-source)). CRAB is
 open source and `analysis run` runs on your computer; the CRAB server, WebUI and worker do not offer analysis. OpenAI

@@ -2,6 +2,8 @@
 
 Use `scan`, `report` and `ci` to export a schema-3 scan in the formats below. Pick the report format with `--format` or the output file name. For a worklist grouped by dependency change rather than finding, use the separate [offline remediation command](#dependency-remediation-worklist).
 
+`report` and `gate` check a saved report against the bundled [report schema](../crab_risk_scan/schemas/report-v3.schema.json) before rendering or re-evaluating it, with the standard library only. They also refuse finding evidence that the schema leaves optional but the outputs read, such as an `image_secret` without `image_digest`, and saved exception `expires` values that are not calendar dates. A refused report exits 2 with one line on stderr, and no output file is written or replaced. For a schema mismatch or missing evidence the line names the JSON path and the schema keyword or missing field, never a value, for example `crab-risk-scan report: error: cannot read report.json: report does not match schema 3 at /findings/0 (required)`. Other refusals keep their messages, such as `expected a schema 3 CRAB report` or `invalid image inventory`.
+
 For a tested walkthrough from an incoming report to a reviewed disposition, with exception review, scan comparison and exports for engineers and management, follow the [security-team triage guide](guides/security-teams.md). This page is the reference for the formats and templates it uses.
 
 | Format | File name | Content | Template |
@@ -17,9 +19,20 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 | CycloneDX SBOM | `*.cdx.json` | Inventory generated with `--sbom` or `--image-sbom`; `sbom-image-<digest>.cdx.json` per image with [per-image `--image-sbom`](integrations.md#per-image-sbom-inventories-87) | none |
 | SPDX SBOM | `*.spdx.json` | Inventory generated with `--sbom` or `--image-sbom`; `sbom-image-<digest>.spdx.json` per image with per-image `--image-sbom` | none |
 
-The report renderers are deterministic for the same report, template and generation time. The CLI supplies the current render time for Markdown, HTML, DOCX and VEX. Without a time, DOCX core properties and archive entries use 1980-01-01. Raw Syft inventories are not guaranteed to be byte-identical across scans: CycloneDX serial numbers, timestamps and root IDs, and SPDX namespaces and creation times, can vary.
+## Reproducing report output
 
-Server downloads apply the project's current triage to finding states but retain the scan's stored policy result; a download does not rerun the gate. Its generation time is the download's render time, not the scan time. See [server reporting](server.md).
+With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
+
+Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. See [server reporting](server.md#triage-and-reports).
+
+Syft generates the SBOM separately. Even with identical inputs, expect these fields to vary between runs or checkouts.
+
+| Inventory | Fields that can vary |
+|---|---|
+| CycloneDX | `serialNumber` and `metadata.timestamp` can change on each run. Moving the checkout can change `metadata.component.bom-ref` and the directory name in `metadata.component.name`. |
+| SPDX | `documentNamespace` and `creationInfo.created` can change on each run. |
+
+CRAB replaces absolute checkout prefixes in string values and preserves Syft's identifiers and references. For package comparisons, compare package URLs and versions. Keep the original SBOM when you need its exact bytes or digest.
 
 ## Shared content
 
@@ -29,10 +42,25 @@ The standard human-readable reports use the same summary model. Schema-3 correla
 |---|---|
 | Counts | Open (unsuppressed) findings by severity, category and kind |
 | Policy status | `incomplete` when the report has errors, else `passed` or `failed` |
-| Coverage | One row per import with the findings that cite it; Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
+| Coverage | One row per engine, imported report or built-in scope, with target and finding counts. Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
 | Prioritization | KEV and malicious findings first, then severity, EPSS score and CVSS score |
 | Titles | `<advisory> in <package> <version>`, `Malicious package ...`, `Denied license ...`, or `producer/rule` |
 | Recommendations | Written by CRAB per category and signal; producer descriptions are never used |
+
+The CI console and executive reports count one input per entry in `imports`. The denominator includes skipped and failed inputs. The numerator counts complete or imported entries with no coverage gap, including in their reported frameworks. Built-in scopes appear separately. A partial scope or a skipped applicable scope appears alongside the input count, even when all external inputs completed. This summary does not change policy or exit status.
+
+**Files checked by built-in rules** (`files_scanned`) covers CRAB's own checks. **Targets** describes each producer's scope. A dash (`null` in JSON) means the number is unknown. Zero means the evidence reports no targets. Counts can overlap across producers.
+
+| Producer | Target count |
+|---|---|
+| Bandit | File entries in `metrics`, excluding `_totals` |
+| Opengrep | Distinct paths in `paths.scanned` |
+| PSScriptAnalyzer | Scripts passed to the analyzer by the [packaged exporter](integrations.md#powershell-inputs) when it records a count |
+| ShellCheck | Files passed to completed live batches, including scripts selected by shebang. Saved diagnostic arrays lack this count. |
+| Trivy | Result groups, which can include package inventories inside an image |
+| OSV | Distinct lockfile paths with a named, versioned package and an ecosystem |
+
+A list of findings cannot establish how many clean files the engine saw. CRAB leaves counts unknown for diagnostic-only inputs such as Gitleaks and for Checkov framework summaries that count checks or resources.
 
 Posture rating, first match wins:
 
@@ -44,13 +72,13 @@ Posture rating, first match wins:
 | Low | Open findings are low or informational only |
 | Minimal | No open findings |
 
-When a scanner or framework was skipped for a reason other than `not_applicable`, failed or ran partially, or the report has errors, the rating is a lower bound and the report says so. A scanner skipped as `not_applicable` had nothing to scan and leaves coverage complete.
+When a scanner or framework was skipped for a reason other than `not_applicable`, failed or ran partially, or the report has errors, the rating is a lower bound and the report says so. A scanner skipped as `not_applicable` had nothing to scan and leaves coverage complete. So does a Dockerfile whose final stage has no `USER`: CRAB read it, and only the base image's user is unresolved (`dockerfile_user_inherited`).
 
 ## Templates
 
 `--template technical` is the default. `--template executive` produces a short summary: posture, key metrics, top risks, recommendations and policy. A `.docx` path selects a custom DOCX template.
 
-The executive HTML embeds only the summary data it shows, with no finding locations, fingerprints, errors, coverage rows or inventory. The technical HTML embeds the data behind its page: every finding, coverage, comparison, exceptions, errors and an inventory summary. Only the JSON report has every field.
+The executive HTML embeds only the summary data it shows, with no finding locations, fingerprints, errors, coverage rows or inventory. The technical HTML embeds the data behind its page: every finding, coverage, comparison, exceptions, errors, an inventory summary and any policy profiles. Only the JSON report has every field.
 
 | Template | Markdown and HTML | DOCX |
 |---|---|---|
@@ -130,7 +158,7 @@ With [per-image `--image-sbom`](integrations.md#per-image-sbom-inventories-87), 
 - **Ambiguity.** A tie that remains is not linked: the finding's `inventory_components` stays empty, its fingerprint is listed in the row's `ambiguous_findings` and in `ambiguous_observations` of every candidate component, and it counts in `correlation.ambiguous`. `correlation` also counts `matched` and `unmatched` findings of that image; license findings are not counted.
 - **Licenses.** A policy with `licenses` produces license findings for each image inventory, with the image digest in the fingerprint as for the single-image SBOM, so existing exceptions keep matching. `gate` with the same policy recomputes the same findings and links.
 
-`remediation --images` groups image package advisories across images and shows each image's join status ([image packages](#image-packages)). `gate`, `report` and `remediation` refuse a saved report whose `image_inventories` rows are malformed, with `invalid image inventory` and exit 2. The technical Markdown, HTML, DOCX, CSV and SARIF reports do not list image inventories; the JSON report and the CI summary do.
+`remediation --images` groups image package advisories across images and shows each image's join status ([image packages](#image-packages)). `gate`, `report` and `remediation` refuse a saved report whose `image_inventories` rows are malformed, with exit 2. `gate` and `report` name `invalid image inventory` for a row that re-evaluation cannot read, such as a duplicate digest or a component without a version, and otherwise the JSON path of the first schema mismatch; `remediation` keeps its generic message. The technical Markdown, HTML, DOCX, CSV and SARIF reports do not list image inventories; the JSON report and the CI summary do.
 
 ## Image trust
 
@@ -164,7 +192,7 @@ Start with a manifest and an installed package. Equivalent versioned package URL
 |---|---|
 | Known fixed package version | The listed advisories agree on an exact package release. New OSV scans mark `tool.version` with `+osvfix.1` when using the range-aware adapter and duplicate-fix checks. The exporter requires this provenance and a newer SemVer. Older reports remain readable, but a larger version alone cannot establish that the fix applies to the installed release line. Re-import the original OSV evidence to reassess it. |
 | Manual review | Inspect the findings and source inputs. A fix may be missing, producers or advisories may report different releases, or the stored value may not establish an upgrade. CRAB does not assume the highest version fixes every advisory or split conflicting aliases into separate recommendations. |
-| Trivy release line unknown | Schema 3 retains only the first entry in Trivy's comma-separated `FixedVersion`. Even a single stored value cannot establish which branch applies and can be a downgrade ([#149](https://github.com/jarhu/crab-risk-scan/issues/149)). Check the original producer report; the worklist never promotes this value to an upgrade. |
+| Trivy release line unknown | CRAB selects the lowest newer comparable version, preferring the installed major and minor. Mixed or unsupported lists require manual inspection. Older reports can contain the first entry even when it is a downgrade ([#149](https://github.com/jarhu/crab-risk-scan/issues/149)). Check the original producer report; the worklist never promotes this value to an upgrade. |
 | Parent upgrade not verified | A path shows how the **installed** dependency is reached. It says nothing about which future parent release, if any, resolves the advisory. Neither a fixed leaf version nor an installed parent edge verifies a parent upgrade. |
 
 `--inventory MANIFEST BOM.json` is repeatable, once per exact manifest in the report. An unknown manifest is an error. Supply a local CycloneDX inventory for **that manifest and revision**; CRAB cannot authenticate the pairing. Component declarations may be nested below top-level components or the metadata component. Only explicit `dependencies[].dependsOn` edges establish a path from `metadata.component.bom-ref`; containment does not. An ambiguous join, missing root, unmatched component or disconnected graph yields no path. The direct/indirect flag in a saved scan is **not** a path.
@@ -184,7 +212,7 @@ crab-risk-scan remediation report.json --images --format markdown --output work.
 - **Selection.** Vulnerability findings of a package inside an identified image (`category` `container`, with `package` and `image_digest`), such as Trivy findings of a local image archive. License policy findings of an image inventory are not included.
 - **Grouping.** One entry per package release across all images of the report. Package URLs are compared as in the manifest worklist, except that the `arch` and `distro` qualifiers are ignored: the same deb, apk or rpm release in an amd64 and an arm64 image, or with Trivy's `distro=debian-12.4` and `debian-12.5`, is one entry. Other qualifiers, subpaths and versions still distinguish packages, and a finding without a valid package URL is grouped only with identical package records. Separate builds of one release for each architecture are therefore one entry. `distro` is ignored whole, not normalized, so the same package name and version in two different distribution releases (apk `distro=3.18.4` and `distro=3.19.1`) is also one entry, although the two are separate builds: each image row keeps its own package URL, and fixed versions that differ between them make the change `manual_review` (`conflicting_fixed_versions`). The entry's `package` is one representative package record of the group.
 - **`images`.** One row per image and recorded package URL, sorted by image digest: `image_digest`, `platform` (from `image_inventories`, else `image_archives`, else `null`), `index_digest` when the image was selected from an index, the image's own `purl`, and `inventory`, how that image's findings join its [image inventory](#image-inventories): `matched`, `ambiguous_component`, `unmatched_component`, or `not_supplied` when the image has no complete inventory. The status is recomputed from the inventory's components with the image inventory join rules; the `inventory_components` links and `ambiguous_findings` stored in a saved report are not used, so an edited link cannot report a match. A single-image SBOM (`inventory` with `image_digest`) counts as that image's inventory and is judged the same way: it links a finding to every component with the same base package URL and version, but when those span several package identities that the `arch`, `type` and `classifier` qualifiers cannot separate, the finding is `ambiguous_component`, not `matched`, as a per-image inventory row would give for the same image.
-- **`changes`.** The same change buckets as the manifest worklist, computed over the findings of every image of the entry; each finding row adds its `image_digest`. Trivy keeps only the first fixed release line, so Trivy image fixes are always `manual_review` with `trivy_release_line_unknown` ([#149](https://github.com/jarhu/crab-risk-scan/issues/149)).
+- **`changes`.** The same change buckets as the manifest worklist, computed over the findings of every image of the entry; each finding row adds its `image_digest`. The report keeps at most one fixed release per Trivy finding, so Trivy image fixes are always `manual_review` with `trivy_release_line_unknown` ([#149](https://github.com/jarhu/crab-risk-scan/issues/149)).
 
 Containment in an image is not a dependency path: image entries have no `dependency_paths` or `parent_upgrade`. Without `--images` the document has no `image_packages` key and does not change. `remediation_version` stays 1; older strict validators of the remediation schema reject `image_packages` and `image_digest` in finding rows.
 
@@ -425,6 +453,10 @@ VEX contains sca and container findings with a package. License findings are pol
 | not_affected | `state: not_affected` with the exception's justification |
 
 Ratings come from the CVSS score and vector (`CVSSv4`, `CVSSv31`, `CVSSv3`, `CVSSv2` or `other`). Without CVSS, one rating carries the CRAB severity. CWE identifiers become numbers.
+
+## Policy profiles
+
+With `--profile ID` on `scan`, `ci` or `gate`, or a profile threshold in the policy, the report gains an optional top-level `profiles` array: each selected [policy profile](profiles.md) with its mapping revision, data SHA-256, source link, notice, status counts and one result per control (`findings`, `no_findings_in_scope`, `insufficient_evidence`, `manual_review` or `unsupported`, with finding fingerprints, the suppressed count, the evidence it rests on and evidence gaps). The technical Markdown and HTML reports add a "Policy profiles" section with one table per status, the remediation, the gaps, the source link and the notice; the executive template, SARIF, CSV, DOCX, Code Quality and VEX are unchanged. Every result repeats "Profile results are not a compliance determination." Without profiles the report and its renderings are unchanged.
 
 ## Credential identity
 

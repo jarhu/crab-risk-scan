@@ -11,8 +11,8 @@ from unittest import mock
 import jsonschema
 
 from crab_risk_scan import engines, enrich
-from crab_risk_scan.policy import (PolicyError, exit_status, license_acceptable, parse_exceptions, parse_policy,
-                                   reevaluate)
+from crab_risk_scan.policy import (PolicyError, dockerfile_unevaluated_rules, exit_status, license_acceptable,
+                                   parse_exceptions, parse_policy, reevaluate)
 from crab_risk_scan.reporting import collect
 from test_reports import ROOT, cli, validate
 
@@ -176,6 +176,15 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(exit_status(report), 1)
         self.assertEqual(sum(len(g["observations"]) for g in report["groups"]), len(report["findings"]))
 
+    def test_unknown_below_threshold(self):
+        report = self.run_collect()
+        report["findings"][0]["severity"] = "unknown"
+        strict = validate(reevaluate(report, fail_on="info"))
+        expected = sum(f["severity"] == "unknown" for f in report["findings"])
+        self.assertEqual(strict["policy"]["unknown_below_threshold"], expected)
+        for level in ("unknown", "none"):
+            self.assertNotIn("unknown_below_threshold", reevaluate(report, fail_on=level)["policy"])
+
     def test_rules_licenses_and_gates(self):
         policy = self.save("policy.json", POLICY)
         report = self.run_collect(policy=policy, inventory=self.inventory)
@@ -297,6 +306,18 @@ class EvaluationTests(unittest.TestCase):
         comparison = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]
         self.assertEqual([f["rule"] for f in comparison["fixed"] if f["producer"] == "shellcheck"], ["SC2086"])
 
+    def test_partial_dockerfile_scope_cannot_verify_a_root_user_fix(self):
+        # Issue #108: a final stage that inherits its user can still run as root. Older reports lack the scope.
+        scope = {"status": "complete", "targets": 1, "findings": 0, "reasons": []}
+        for coverage, expected in (
+                (None, set()), ({"dockerfile": scope}, set()),
+                ({"dockerfile": dict(scope, status="skipped", targets=0, reasons=["not_applicable"])}, set()),
+                ({"dockerfile": dict(scope, status="partial", reasons=["dockerfile_user_inherited"])},
+                 {"crab/CRAB-CTR-001"})):
+            with self.subTest(coverage=coverage):
+                head = {} if coverage is None else {"container_coverage": coverage}
+                self.assertEqual(dockerfile_unevaluated_rules(head), expected)
+
     def test_pssa_does_not_close_findings_from_the_old_recursive_walk(self):
         producer = "psscriptanalyzer"
         rule = "PSAvoidUsingInvokeExpression"
@@ -411,6 +432,17 @@ class EvaluationTests(unittest.TestCase):
                                   exceptions=self.save("v1.json", {"version": 1, "suppressions": []}))
         self.assertEqual(sorted(e["reason"] for e in report["errors"]),
                          ["invalid_epss", "invalid_exceptions", "invalid_kev", "invalid_policy"])
+
+    def test_malformed_saved_report(self):
+        report = self.run_collect()
+        for bad in ({"schema_version": 3, "findings": []}, dict(report, findings=[{}]),
+                    dict(report, findings=[dict(report["findings"][0], severity=[])])):
+            saved = self.save("bad-report.json", bad)
+            for args in (("gate", saved), ("report", saved), ("report", saved, "--format", "html")):
+                run = cli(*args)
+                self.assertEqual(run.returncode, 2, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertEqual(len(run.stderr.splitlines()), 1)
 
     def test_reevaluate_and_gate_cli(self):
         report = self.run_collect(inventory=self.inventory)

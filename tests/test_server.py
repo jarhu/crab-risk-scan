@@ -452,7 +452,7 @@ class UploadTests(ServerCase):
             conn.exec_driver_sql("UPDATE crab_schema SET version=1")
             conn.exec_driver_sql("UPDATE scans SET job_id=?", (job_id,))
             conn.exec_driver_sql("UPDATE jobs SET scan_id=? WHERE id=?", (second, job_id))
-        self.assertEqual(schema_version(initialize(self.app.state.engine)), 4)
+        self.assertEqual(schema_version(initialize(self.app.state.engine)), 5)
         self.assertIsNone(self.ok("GET", f"/scans/{first}")["job_id"])
         self.assertEqual(self.ok("GET", f"/scans/{second}")["job_id"], job_id)
 
@@ -656,6 +656,24 @@ class FindingTests(ServerCase):
         result = self.ok("GET", f"/scans/{flagged}/compare?base={base_id}")
         self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([BUILD_FINGERPRINT], []))
 
+    def test_compare_keeps_a_root_user_fix_unverified_while_the_head_inherits_its_user(self):
+        # Issue #108: without a final USER the base image's user, often root, applies.
+        root = fingerprint("CRAB-CTR-001")
+        base_id = self.upload()["id"]
+
+        def head(**dockerfile):
+            document = with_dockerfile_build(fixture(), finding=False, ran=False)
+            document["findings"] = [f for f in document["findings"] if f["fingerprint"] != root]
+            document["container_coverage"]["dockerfile"].update(dockerfile)
+            return document
+
+        inherited = self.upload(report=head(status="partial", reasons=["dockerfile_user_inherited"]))["id"]
+        result = self.ok("GET", f"/scans/{inherited}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["unverified"]], result["fixed"]), ([root], []))
+        complete = self.upload(report=head())["id"]
+        result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([root], []))
+
     def test_compare_requires_the_same_target_and_repository(self):
         base_id = self.upload()["id"]
         count = len(fixture()["findings"])
@@ -790,6 +808,8 @@ class FindingTests(ServerCase):
             self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format={fmt}").status_code, 200, fmt)
         html = self.call("GET", f"/scans/{self.scan}/report?format=html")
         self.assertEqual(html.status_code, 200)
+        scanned_at = self.ok("GET", f"/scans/{self.scan}")["scanned_at"]
+        self.assertIn(scanned_at, html.text)
         self.assertTrue(html.headers["content-security-policy"].startswith("sandbox"))
         docx = self.call("GET", f"/scans/{self.scan}/report?format=docx&template=executive")
         self.assertEqual(docx.status_code, 200, docx.text[:200])
@@ -2205,14 +2225,19 @@ class HardeningTests(ServerCase):
         schedule = self.call("POST", "/projects/demo/schedules", json={"cron": "0 3 * * *", "source": source})
         self.assertEqual(schedule.status_code, 422)
         self.assertIn("schedules", schedule.json()["detail"])
+        # A due run that finds the queue full creates no job; the schedule counts it (#112).
+        for _ in range(2):
+            with self.app.state.sessions() as db:
+                db.execute(update(Schedule).where(Schedule.id == 1).values(
+                    enabled=True, next_run_at=utcnow() - timedelta(minutes=1)))
+                db.commit()
+                self.assertEqual(service.enqueue_due(db, self.settings), [])
         with self.app.state.sessions() as db:
-            db.execute(update(Schedule).where(Schedule.id == 1).values(enabled=True,
-                                                                       next_run_at=utcnow() - timedelta(minutes=1)))
-            db.commit()
-            created = service.enqueue_due(db, self.settings)
-            skipped = db.get(Job, created[0])
-        self.assertEqual(skipped.status, "failed")
-        self.assertIn("queued jobs", skipped.error)
+            self.assertEqual(len(db.scalars(select(Job.id)).all()), service.MAX_QUEUED_JOBS)
+        listed = next(item for item in self.ok("GET", "/projects/demo/schedules?page_size=100")["items"]
+                      if item["id"] == 1)
+        self.assertEqual((listed["skipped_runs"], listed["last_job_id"]), (2, None))
+        self.assertIsNotNone(listed["last_skipped_at"])
 
 
 class ApiDocsEnabledTests(ServerCase):

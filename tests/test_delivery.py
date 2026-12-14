@@ -109,6 +109,19 @@ class ImagePinningTests(unittest.TestCase):
                 elif reference not in stages:
                     self.assertRegex(reference, DIGEST, f"{dockerfile.name} FROM {reference}")
 
+    def test_documented_webui_runtimes_match_the_builds(self):
+        guide = read(ROOT / "docs/ci.md")
+        dockerfile = read(ROOT / "deployments/docker/server.Dockerfile")
+        image = re.search(r"^ARG NODE_IMAGE=([^@]+)@sha256:", dockerfile, re.MULTILINE)
+        self.assertIsNotNone(image)
+        self.assertIn(f"`{image.group(1)}`", guide)
+        for workflow in ("test.yml", "release.yml"):
+            text = read(ROOT / ".github/workflows" / workflow)
+            versions = re.findall(r"^ +node-version: (\S+)", text, re.MULTILINE)
+            self.assertTrue(versions, workflow)
+            for version in versions:
+                self.assertIn(f"`node-version: {version}`", guide, workflow)
+
     def test_compose_external_images_are_pinned(self):
         text = read(ROOT / "compose.yaml")
         services = re.split(r"^  (?=\w[\w-]*:\n)", text.split("\nservices:\n", 1)[1].split("\nnetworks:", 1)[0],
@@ -162,6 +175,20 @@ class VersionReferenceTests(unittest.TestCase):
             for ref in refs:
                 self.assertEqual(ref, __version__, path.name)
             self.assertTrue(tags or refs or __version__ in text, f"{path.name} does not reference the version")
+
+    def test_webui_and_documented_ci_examples_match_the_package(self):
+        manifest = json.loads(read(ROOT / "web/package.json"))
+        lock = json.loads(read(ROOT / "web/package-lock.json"))
+        for package in (manifest, lock, lock["packages"][""]):
+            self.assertEqual(package["version"], __version__)
+
+        guide = read(ROOT / "docs/ci.md")
+        for pattern in (r"uses: jarhu/crab-risk-scan/integrations/github-actions@(\S+)",
+                        r"raw\.githubusercontent\.com/jarhu/crab-risk-scan/([^/]+)/integrations/gitlab-ci/",
+                        r"ref: refs/tags/(\S+)", r"rev: (\S+)"):
+            with self.subTest(pattern=pattern):
+                self.assertEqual(set(re.findall(pattern, guide)), {"v" + __version__})
+        self.assertIn(f"`ghcr.io/jarhu/crab-risk-scan`, `{__version__}`", guide)
 
     def test_all_template_defaults_select_the_scanner_version_tag(self):
         import yaml
@@ -678,6 +705,14 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
 
     def test_cache_miss_seeds_from_the_image(self):
         result, _, _ = self.run_scan(self.init, scenario="image-cache")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_empty_restored_cache_seeds_from_the_image(self):
+        def prepare(project):
+            self.init(project)
+            (project / ".crab-cache").mkdir()
+
+        result, _, _ = self.run_scan(prepare, scenario="image-cache")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def prepare_stale(self, project):

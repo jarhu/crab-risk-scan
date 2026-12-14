@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import re
 import stat
 import sys
 from contextlib import closing
@@ -11,8 +12,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import (engines, integrity, netpolicy, ownership, rawreports, reachability, rendered_compose, reports,
-               runtime_bench, sbom, triage)
+from . import (enginepolicy, engines, integrity, netpolicy, ownership, profiles, rawreports, reachability, rendered_compose,
+               reports, runtime_bench, sbom, triage)
 from .compose import (DEFAULT_ADMIN_PORTS, ComposeSettings, inspect_compose, is_compose, parse_admin_ports,
                       parse_hardening)
 from .evidence import INVALID, LEVELS, flow_path, network_path, token
@@ -26,7 +27,7 @@ from .pinch import html, mojo, postgres
 from .policy import exit_status
 from .reporting import collect
 from .reports.remediation_graph import MAX_GRAPHS, load_graph
-from .rules import inspect_dockerfile, is_dockerfile, python_tls
+from .rules import USER_INHERITED, inspect_dockerfile, is_dockerfile, python_tls
 from .sbom import SBOM_FORMATS, SbomError, generate
 
 EXCLUDE = {".git", ".venv", "__pycache__", "node_modules"}
@@ -93,6 +94,8 @@ class ScanOptions:
     compose_rendered: Path | None = None
     compose_metadata: dict | None = None
     engine_manifest: integrity.Manifest | None = None
+    # The effective engine policy; None loads the system policy and CRAB_ENGINE_POLICY when the scan starts.
+    engine_policy: enginepolicy.EnginePolicy | None = None
     ownership: "ownership.Settings | None" = None  # quoted: the field name shadows the module in the class body
     keep_raw: Path | None = None
     # Untrusted directories for the --keep-raw path checks (rawreports.roots); empty means the scanned directory.
@@ -111,6 +114,8 @@ class ScanOptions:
     derive_dependency_paths: bool = False
     # Advisory-to-symbol metadata for Python reachability evidence, loaded and validated before the scan.
     advisory_symbols: "reachability.Metadata | None" = None
+    # Bundled control profile IDs to evaluate (policy thresholds add theirs).
+    profiles: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -247,7 +252,14 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                         if family:
                             _record(parsers[family], 0, ["size_limit"])
                         continue
-                    source = raw.decode("utf-8-sig")
+                    if scope is None and check is python_tls:
+                        # Only the parser decides whether a first/second-line cookie is effective.
+                        # Retain the existing UnicodeDecodeError diagnostic for undecorated files.
+                        lines = raw.split(b"\n", 2)[:2]
+                        declared = any(re.match(rb"^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+", line) for line in lines)
+                        source = raw if declared else raw.decode("utf-8-sig")
+                    else:
+                        source = raw.decode("utf-8-sig")
                     if scope:
                         if scope == "dockerfile":
                             hits, reasons = inspect_dockerfile(source)
@@ -256,7 +268,9 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                         else:
                             hits, reasons = inspect_compose(source, rel, compose, inventory=images)
                         _record(coverage[scope], len(hits), reasons)
-                        errors.extend({"path": rel, "reason": reason} for reason in reasons)
+                        # An inherited final-stage user leaves the scope partial, but is not an error.
+                        errors.extend({"path": rel, "reason": reason}
+                                      for reason in reasons if reason != USER_INHERITED)
                         if scope == "dockerfile" and build:
                             # Recorded after the USER check so the `dockerfile` scope counts only its own hits.
                             build_hits, build_reasons = build_checks.inspect(source)
@@ -402,6 +416,13 @@ def identifier(value):
         raise argparse.ArgumentTypeError("invalid identifier") from None
 
 
+def profile_id(value):
+    """An exact bundled profile ID. The error names the known IDs, never the input."""
+    if value not in profiles.registry():
+        raise argparse.ArgumentTypeError("unknown profile; expected one of: " + ", ".join(sorted(profiles.registry())))
+    return value
+
+
 def compose_hardening(value):
     try:
         return parse_hardening(value)
@@ -519,6 +540,8 @@ def add_scan_arguments(parser):
     gate.add_argument("--new-since", type=Path, metavar="BASE_REPORT.json", help="mark new and fixed findings")
     gate.add_argument("--epss", type=Path, metavar="FILE", help="offline EPSS CSV (optionally .gz)")
     gate.add_argument("--kev", type=Path, metavar="FILE", help="offline CISA KEV JSON")
+    gate.add_argument("--profile", dest="profiles", type=profile_id, action="append", default=[], metavar="ID",
+                      help="evaluate an opt-in control profile (repeatable): cis-docker-1.6.0, owasp-docker-2026-12-05")
     owners = parser.add_argument_group("ownership")
     owners.add_argument("--service-map", type=Path, metavar="FILE",
                         help="service map v1 JSON file assigning paths to named services and their owners")
@@ -545,6 +568,9 @@ def add_scan_arguments(parser):
     run.add_argument("--engine-manifest", type=Path, metavar="FILE",
                      help="strict mode: verify each engine against this manifest before every launch and never "
                           "fall back to another executable (default: CRAB_ENGINE_MANIFEST)")
+    run.add_argument("--engine-policy", type=Path, action="append", default=[], metavar="FILE",
+                     help="engine discovery policy (repeatable); it adds to the system policy and CRAB_ENGINE_POLICY "
+                          "and can never widen them")
     run.add_argument("--engine-timeout", type=positive_int, default=900, metavar="SECONDS",
                      help="per-engine timeout (default 900)")
     run.add_argument("--mojo-grammar", type=Path, metavar="PATH",
@@ -666,7 +692,9 @@ def dependency_graphs(pairs):
 
 
 def options_from_args(args, *, workspace=None):
-    """Convert parsed scan arguments. Raises ValueError for inconsistent options.
+    """Convert parsed scan arguments. Raises ValueError for inconsistent options, enginepolicy.PolicyError for an
+    unusable engine policy (also when a policy file lies in the CI `workspace`) and integrity.IntegrityError for an
+    unusable engine manifest.
 
     `workspace` is the CI checkout root (`ci` only): --keep-raw must stay outside it, and links inside it are
     refused on the --keep-raw and cache paths, as for the report outputs."""
@@ -674,6 +702,7 @@ def options_from_args(args, *, workspace=None):
     target = _check_scan_directory(directory)
     # The checkout root as the keep-raw checks see it: not the filesystem root or the home directory.
     checkout = next(iter(rawreports.roots(None, workspace)), None)
+    engine_policy = enginepolicy.load(args.engine_policy, target=directory, workspace=workspace)
     if args.image_archive and len(args.image_archive) > 16:
         raise ValueError("at most 16 image archives are supported")
     archives = args.image_archive or []
@@ -709,6 +738,7 @@ def options_from_args(args, *, workspace=None):
         if (not grammar.is_absolute() or _resolve_scan_path(grammar, message).is_relative_to(target)
                 or not grammar.is_file()):
             raise ScanPathError(message)
+        engine_policy.approve_grammar(grammar)
     paths = dict(args.engine_path)
     if len(paths) != len(args.engine_path):
         raise ValueError("--engine-path lists an engine more than once")
@@ -763,22 +793,51 @@ def options_from_args(args, *, workspace=None):
         runtime_bench=runtime_bench.settings(getattr(args, "docker_bench", []),
             getattr(args, "docker_bench_target", None), getattr(args, "docker_bench_expect", None),
             getattr(args, "docker_bench_max_age", 30), directory),
-        engine_manifest=load_engine_manifest(args.engine_manifest, target, conflicts=bool(paths)),
-        dependency_graphs=graphs, derive_dependency_paths=bool(getattr(args, "derive_dependency_paths", False)),
-        advisory_symbols=symbols)
+        engine_manifest=load_engine_manifest(args.engine_manifest, target, conflicts=bool(paths),
+                                             policy=engine_policy),
+        engine_policy=engine_policy, dependency_graphs=graphs,
+        derive_dependency_paths=bool(getattr(args, "derive_dependency_paths", False)),
+        advisory_symbols=symbols, profiles=list(getattr(args, "profiles", None) or []))
 
 
-def load_engine_manifest(path, directory=None, *, conflicts=False):
+def load_engine_manifest(path, directory=None, *, conflicts=False, policy=enginepolicy.NO_POLICY):
     """The strict-mode manifest from the flag or CRAB_ENGINE_MANIFEST, or None. Raises integrity.IntegrityError
-    (a ValueError) for an invalid manifest and ValueError when explicit engine paths are also given."""
-    path = path or os.environ.get(integrity.ENVIRONMENT) or None
+    (a ValueError) for an invalid manifest and ValueError when explicit engine paths are also given.
+
+    Under a managed or strict engine policy the policy's manifest wins and the others may only repeat it, strict
+    mode needs a manifest from some source, and the manifest's installation must be approved
+    (enginepolicy.PolicyError otherwise)."""
+    path = policy.manifest_path(path or os.environ.get(integrity.ENVIRONMENT) or None)
     if path is None:
         return None
     if conflicts:
         raise ValueError("explicit engine paths cannot be combined with an engine manifest, which names every "
                          "executable")
     target = Path(directory).resolve() if directory is not None else None
-    return integrity.load(path, platform=engines.current_platform(), target=target)
+    manifest = integrity.load(path, platform=engines.current_platform(), target=target)
+    policy.check_manifest(manifest)
+    return manifest
+
+
+def _with_engine_policy(options):
+    """Options with the effective engine policy and the manifest it selects, so a scan built without
+    options_from_args follows the operator's policy too. Raises enginepolicy.PolicyError, integrity.IntegrityError
+    or ValueError before anything runs."""
+    policy = options.engine_policy
+    if policy is None:
+        policy = enginepolicy.load(target=options.directory)
+    manifest = options.engine_manifest
+    if policy.restricts:
+        path = policy.manifest_path(manifest.path if manifest is not None else None)
+        if manifest is None and path is not None:
+            manifest = load_engine_manifest(path, options.directory, conflicts=bool(options.engine_paths),
+                                            policy=policy)
+        elif manifest is not None:
+            if options.engine_paths:
+                raise ValueError("explicit engine paths cannot be combined with an engine manifest, which names "
+                                 "every executable")
+            policy.check_manifest(manifest)
+    return replace(options, engine_policy=policy, engine_manifest=manifest)
 
 
 def _failed_archive(options, local, ordinal, error):
@@ -891,8 +950,10 @@ def _archive_image(options, work, local, inputs, ordinal, image, output, probe, 
         (producer, report, meta), = engines.run_engines(selection, work, archive=image.archive)
         if before and meta.get("status") == "complete" and before == image_comparison.database_identity(cache, options.directory):
             row["advisory_db"] = before
-        # Under auto, an engine that is not installed, or not recorded in a strict manifest, is skipped.
-        if options.engines == "auto" and meta.get("reason") in ("not_installed", "not_in_manifest"):
+        # Under auto, an engine that is not installed, not recorded in a strict manifest, or found only outside
+        # the roots of an engine policy, is skipped.
+        if options.engines == "auto" and meta.get("reason") in ("not_installed", "not_in_manifest",
+                                                                 enginepolicy.UNAPPROVED):
             meta["status"] = "skipped"
         inputs.append((producer, report, dict(meta, archive=image)))
         row["package_input"] = len(inputs)
@@ -935,10 +996,11 @@ def _image_inventory(options, local, ordinal, image, row, state):
             if not state.probed:
                 state.probed = True
                 state.version = sbom.syft_version(options.directory, options.engine_paths.get("syft"),
-                                                  options.engine_manifest)
+                                                  options.engine_manifest, options.engine_policy)
             documents = sbom.generate(options.directory, options.engine_paths.get("syft"),
                                       options.image_sbom_formats, timeout=options.engine_timeout,
-                                      revision=options.revision, archive=image, manifest=options.engine_manifest)
+                                      revision=options.revision, archive=image, manifest=options.engine_manifest,
+                                      policy=options.engine_policy)
         except SbomError as exc:
             reason = exc.reason
             if exc.setup:
@@ -1035,7 +1097,9 @@ def execute(options):
     """Run built-in checks, engines and imports for one snapshot and evaluate the policy.
 
     Raises netpolicy.PolicyError or PolicyDenied (both ValueError) before any engine starts when
-    the network policy is invalid or refuses an online scan. Raises plain ValueError with a fixed message,
+    the network policy is invalid or refuses an online scan, and enginepolicy.PolicyError or
+    integrity.IntegrityError (both ValueError, with fixed messages) when the engine policy is invalid, contradicts
+    the engine settings or refuses the Mojo grammar. Raises plain ValueError with a fixed message,
     before any engine starts, for --image-secrets, --image-lifecycle or --image-platform without a local
     archive and for inconsistent image platform requests, for an invalid or untrusted lifecycle or image
     reference policy file, for an image trust policy without an archive, for bundles without that policy and
@@ -1046,6 +1110,9 @@ def execute(options):
     ValueError's message to users and only the class name for other exceptions."""
     if options.image_secrets and not options.image_archive:
         raise ValueError("--image-secrets requires at least one local image archive")
+    if options.profiles and profiles.unknown(options.profiles):
+        raise ValueError("unknown profile")
+    options = _with_engine_policy(options)
     image_state = None
     if options.image_sbom_formats:
         if not options.image_sbom or not options.image_archive:
@@ -1082,9 +1149,10 @@ def execute(options):
         raise ValueError("--image-trust-bundle requires --image-trust-policy")
     root = options.directory
     images = Inventory()
-    local = scan(root, grammar=options.mojo_grammar, strict=options.engines == "all",
-                 compose=options.compose, images=images, discover_images=options.discover_images,
-                 dockerfile_build=options.dockerfile_build)
+    with options.engine_policy.private_grammar(options.mojo_grammar) as grammar:
+        local = scan(root, grammar=grammar, strict=options.engines == "all",
+                     compose=options.compose, images=images, discover_images=options.discover_images,
+                     dockerfile_build=options.dockerfile_build)
     if options.compose_rendered is not None:
         metadata = options.compose_metadata or rendered_compose.settings(options.compose_rendered, None, [], None)
         rendered_compose.analyze(options.compose_rendered, root, metadata, options.compose, local)
@@ -1128,7 +1196,7 @@ def _run(options, root, work, local, images, inputs, inventory, sboms, image_sta
                 sboms.update(generate(root, options.engine_paths.get("syft"), options.sbom_formats,
                                       timeout=options.engine_timeout, revision=options.revision,
                                       archive=archive if options.image_sbom else None,
-                                      manifest=options.engine_manifest))
+                                      manifest=options.engine_manifest, policy=options.engine_policy))
                 if options.image_sbom:
                     local["sbom_digest"] = archive.digest
                     local["image_archives"][0]["sbom"] = "complete"
@@ -1144,7 +1212,7 @@ def _run(options, root, work, local, images, inputs, inventory, sboms, image_sta
                    fail_on=options.fail_on, new_since=options.new_since, epss=options.epss,
                    kev=options.kev, ownership=options.ownership, dependency_graphs=options.dependency_graphs,
                    derive_dependency_paths=options.derive_dependency_paths,
-                   advisory_symbols=options.advisory_symbols)
+                   advisory_symbols=options.advisory_symbols, profiles=options.profiles)
 
 
 def _template(value):

@@ -269,6 +269,33 @@ class KeepTests(Folder):
                          [f["fingerprint"] for f in result.report["findings"]])
         self.assertEqual(replay.report["imports"][0]["origin"], "manifest")
 
+    def test_missing_lockfile_stays_partial_on_manifest_replay(self):
+        (self.target / "uv.lock").touch()
+        for db in (self.cache / "trivy/db/trivy.db", engines.osv_database_dir(self.cache) / "PyPI/all.zip"):
+            db.parent.mkdir(parents=True)
+            db.touch()
+        paths = {}
+        for tool, flag, doc in (
+            ("trivy", "--output", {"SchemaVersion": 2, "ArtifactType": "filesystem", "Results": []}),
+            ("osv-scanner", "--output-file", {"results": []}),
+        ):
+            body = ("if sys.argv[1] == 'version': print('{}'); sys.exit(0)\n"
+                    f"out = sys.argv[sys.argv.index({flag!r}) + 1]\n"
+                    f"open(out, 'w').write(json.dumps({doc!r}))\n")
+            paths[tool] = fake_engine(self.base / "bin" / tool, body, version="1.2.3")
+
+        live = pipeline.execute(self.options(engines="trivy,osv-scanner", engine_paths=paths))
+        self.assertIsNone(live.raw_error)
+        self.assertEqual([e["path"] for e in live.report["errors"]], ["uv.lock", "uv.lock"])
+        manifest = self.raw / "run-manifest.json"
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=manifest))
+        for result in (live, replay):
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual([(i["producer"], i["status"], i.get("reason")) for i in result.report["imports"]],
+                             [("trivy", "partial", "lockfile_not_reported"), ("osv", "partial", "lockfile_not_reported")])
+            self.assertEqual([e["reason"] for e in result.report["errors"]], ["lockfile_not_reported"] * 2)
+        self.assertNotIn("uv.lock", manifest.read_text())
+
     def test_invalid_report_is_kept_and_replays_its_reason(self):
         body = "open(sys.argv[sys.argv.index('-o') + 1], 'w').write('{not json " + CANARY + "')\n"
         result = pipeline.execute(self.options(body))
@@ -365,6 +392,20 @@ class KeepTests(Folder):
                 self.assertRaisesRegex(ValueError, "boom") as raised:
             pipeline.execute(self.options(keep_raw=self.base / "raw2"))
         self.assertEqual(raised.exception.raw_error, "write_failed")
+
+    def test_shellcheck_counts_inputs_across_clean_batches_only_on_live_runs(self):
+        for name in ("hook", "build.sh", "deploy.sh"):
+            (self.target / name).write_text("#!/bin/sh\necho ok\n")
+        shellcheck = fake_engine(self.base / "bin" / "shellcheck", "print('[]')\n", version="version: 0.11.0")
+        with mock.patch.object(engines, "SHELLCHECK_BATCH", 2):
+            result = pipeline.execute(ScanOptions(self.target, engines="shellcheck", cache_dir=self.cache,
+                                                  engine_paths={"shellcheck": shellcheck}, keep_raw=self.raw,
+                                                  revision="abc123"))
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.report["imports"][0]["targets"], 3)
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=self.raw / "run-manifest.json"))
+        self.assertEqual(replay.exit_code, 0)
+        self.assertIsNone(replay.report["imports"][0]["targets"])
 
     def test_shellcheck_batches_are_kept_when_merging_fails(self):
         (self.target / "a.sh").write_text("echo $1\n")

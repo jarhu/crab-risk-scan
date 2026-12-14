@@ -151,6 +151,7 @@ class PowerShellPolicyLiveTests(unittest.TestCase):
             f"[Diagnostics.CodeAnalysis.SuppressMessageAttribute('{rule}', '')]\n" + source)
         run, report, entry = self.scan(1)
         self.assertEqual(entry["status"], "complete")
+        self.assertEqual(entry["targets"], 2)
         self.assertEqual(self.hits(report), {(rule, "plain.ps1"), (rule, "suppressed.ps1")})
         self.assertEqual((report["policy"]["actionable"], report["policy"]["suppressed"]), (2, 0))
         self.assertNotIn("private_canary", run.stdout + run.stderr)

@@ -8,7 +8,7 @@ For a walkthrough from a first local scan to a finding in a pull request, follow
 crab-risk-scan ci . --policy .crab/policy.json --exceptions .crab/exceptions.json --sbom
 ```
 
-> **Check the image before adopting a template.** As of 12 December 2026 the scanner and server tags for 0.3.2 are missing from GHCR ([#260](https://github.com/jarhu/crab-risk-scan/issues/260)). A PyPI upload alone cannot make a container template usable. Until a release passes [verification](#verifying-a-release), [build from a reviewed commit](guides/code-owners.md#8-add-crab-to-github-actions) and override the scanner image. For pre-commit, use the Python hook or set the Docker hook's entry to your own image.
+> **Check the image before adopting a template.** The v0.4.0 references below are candidate defaults. Use them only after the tag, release files and both public image indexes pass verification. As of 12 December 2026 the scanner and server tags for 0.3.2 are missing from GHCR ([#260](https://github.com/jarhu/crab-risk-scan/issues/260)). A PyPI upload alone cannot make a container template usable. Until a release passes [verification](#verifying-a-release), [build from a reviewed commit](guides/code-owners.md#8-add-crab-to-github-actions) and override the scanner image. For pre-commit, use the Python hook or set the Docker hook's entry to your own image.
 
 ## Usage
 
@@ -17,7 +17,7 @@ crab-risk-scan ci . --policy .crab/policy.json --exceptions .crab/exceptions.jso
 | Flag | Default | Effect |
 |---|---|---|
 | `--output-dir DIR` | `crab-results` | Artifact folder |
-| `--server URL` | none | CRAB server base URL. Enables connected mode and requires `--project`. Must use `https`, except for a loopback address (`localhost`, a `*.localhost` name, `127.0.0.1` or `::1`), because the bearer token would otherwise cross the network unencrypted. |
+| `--server URL` | none | CRAB server base URL. Enables connected mode and requires `--project`. Must use `https`, except for a loopback address (`localhost`, `127.0.0.1` or `::1`), because the bearer token would otherwise cross the network unencrypted. |
 | `--project KEY` | none | Server project that receives the scan |
 | `--token TOKEN` | `CRAB_TOKEN` | API token with the `scan:upload` scope. Prefer the environment variable, because command lines appear in process listings. |
 | `--annotations N` | 50 | Maximum number of unsuppressed findings shown as annotations or console lines |
@@ -32,7 +32,7 @@ For [ownership](reporting.md#ownership), `--service-map` and `--codeowners auto`
 
 Install CRAB in a trusted environment and run the installed command from outside the target checkout's import path. The scanner image does this for you.
 
-Set `CRAB_CREDENTIAL_KEY` (64 hex characters) from the CI secret store, as you would `CRAB_TOKEN`. Without a valid key at scan time, credential findings (all `secrets` findings, Bandit B105, B106 and B107, and `crab/CRAB-BUILD-002`) get no credential identity: `--exceptions` and server exceptions never suppress them, and a `--new-since` baseline or a new-only gate treats them as new. The key is needed in standalone and connected mode. When credential findings lack an identity or the key is malformed, the report records it in a top-level [`credential_identity`](reporting.md#credential-identity) object and the console summary prints a `Credential identity:` line. Use the same key for every scan of a project, including the server's workers, because a different key changes every credential fingerprint: a baseline or server comparison can then list the earlier credential findings as fixed and the same credentials as new. See [coverage](coverage.md) and the [server workers](server.md#workers).
+Set `CRAB_CREDENTIAL_KEY` (64 hex characters) from the CI secret store, as you would `CRAB_TOKEN`. Without a valid key at scan time, credential findings (all `secrets` findings, Bandit B105, B106 and B107, and `crab/CRAB-BUILD-002`) get no credential identity: `--exceptions` and server exceptions never suppress them, and a `--new-since` baseline or a new-only gate treats them as new. The key is needed in standalone and connected mode. When credential findings lack an identity or the key is malformed, the report records it in a top-level [`credential_identity`](reporting.md#credential-identity) object and the console summary prints a `Credential identity:` line. Use the same key for every scan of a project, including the server's workers, because a different key changes every credential fingerprint: the earlier credential stays unverified when the same producer still reports credentials and key continuity is uncertain. See [coverage](coverage.md) and the [server workers](server.md#workers).
 
 ## Artifacts
 
@@ -90,7 +90,20 @@ GitHub outputs: `exit-code`, `passed`, `actionable`, `suppressed`, `findings`, `
 | 1 | Policy failed |
 | 2 | Incomplete: the report has errors, artifacts could not be written, the scan could not run, a usage error, or an upload failure with `--require-upload` |
 
-Exit 2 takes precedence. `--no-fail` never hides an incomplete scan.
+Exit 2 takes precedence. `--no-fail` never hides an incomplete scan, including an engine that an [engine discovery policy](integrations.md#engine-discovery-policy) blocks. An invalid engine policy, or one inside the CI workspace, writes `crab-run.json` with `scan_error: engine_policy_invalid`.
+
+Engine discovery policies belong where the repository cannot change them. `--engine-policy` and `CRAB_ENGINE_POLICY` in a workflow can only narrow the operator's policy, and a workflow that the repository controls can choose another image or leave out a mounted file. Bake `/etc/crab-risk-scan/engine-policy.json` into an operator-controlled scanner image or self-hosted runner, or run the scan from a required workflow; see [where enforcement lives](integrations.md#engine-discovery-policy). The templates have no engine policy input.
+
+### Policy profiles
+
+`ci` accepts `--profile ID` like `scan`, and evaluates every profile named in the policy's [`profiles` thresholds](profiles.md#thresholds). A threshold fails the run (exit 1) independently of `fail_on`:
+
+```sh
+crab-risk-scan ci . --policy .crab/policy.json --profile owasp-docker-2026-12-05 \
+  --docker-bench /trusted/bench.log.json --docker-bench-target host:node-a --docker-bench-expect 2.3,4.1,5.4
+```
+
+The console summary adds one `Profile <id> (revision N): ...` line per evaluated profile with the control counts per status, and `report.md` and `report.html` add a "Policy profiles" section. Profile results are not a compliance determination: host and runtime controls need a saved Docker Bench assessment, and a control without that evidence stays `insufficient_evidence`.
 
 ## Trusted baselines
 
@@ -122,7 +135,7 @@ Connected mode sends `POST /api/v1/projects/{key}/scans` to the server with the 
 |---|---|
 | Token | `--token` or `CRAB_TOKEN`, sent only as `Authorization: Bearer`. Never printed or recorded. |
 | Redirects | Not followed, so the token cannot be forwarded to another location |
-| Plain HTTP | Refused unless the host is `localhost`, a `*.localhost` name, `127.0.0.1` or `::1`, because the token would cross the network unencrypted. `worker` is stricter and treats `*.localhost` names as remote. Under a network policy, only numeric loopback addresses listed in the policy. |
+| Plain HTTP | Refused unless the host is `localhost`, `127.0.0.1` or `::1`, because the token would cross the network unencrypted. Both CI and workers treat `*.localhost` names as remote and bypass proxies for plain HTTP loopback requests. Under a network policy, only numeric loopback addresses listed in the policy. |
 | Network policy | Checked before connecting. A refused upload has `reason: network_policy` and is handled like any failed upload. |
 | Size | The report and SBOM are limited to 32 MiB each, matching the server. Per-image inventories are part of the report, so a report with many large `image_inventories` can exceed the limit and fail the upload. |
 | Failure | A warning on stderr and in the platform's warning channel. `--require-upload` turns it into exit 2. |
@@ -139,7 +152,7 @@ Create a project token with the `scan:upload` scope in the WebUI project setting
 |---|---|
 | Base | `python:3.13-slim`, pinned by digest. Dockerfile frontend `docker/dockerfile:1.7`, pinned by digest. |
 | Python dependencies | Hash-locked in `deployments/docker/requirements-scanner.txt`, installed with `pip install --require-hashes --no-deps`. CRAB itself is installed with `--no-deps --no-build-isolation`. |
-| Engines | `crab-risk-scan engines install --dest /opt/crab/engines`, checksum-verified. `CRAB_ENGINE_DIR=/opt/crab/engines/bin`. |
+| Engines | `crab-risk-scan engines install --dest /opt/crab/engines`, checksum-verified. `CRAB_ENGINE_DIR=/opt/crab/engines/bin`. No engine discovery policy; [derived images](integrations.md#engine-discovery-policy) can bake one. |
 | Databases | `CRAB_CACHE_DIR=/opt/crab/cache`, owned by uid 10001, mode 0755. Other uids can read but not write it. |
 | User | `crab`, uid and gid 10001. Runs under any uid; other uids need their own cache directory. |
 | Build context | Only `pyproject.toml`, `LICENSE`, `README.md`, `crab_risk_scan/` and the requirement file are copied. `.dockerignore` also excludes `.env` files, `scan/` and `.crab-cache`. |
@@ -181,11 +194,12 @@ rm -rf /tmp/uv-venv
 
 | Input | Where |
 |---|---|
-| `python:3.13-slim`, `node:24-slim`, `docker/dockerfile:1.7` | `PYTHON_IMAGE`, `NODE_IMAGE` and `# syntax=` in both Dockerfiles |
-| `postgres:17-alpine` | `compose.yaml` |
+| `python:3.13-slim`, `docker/dockerfile:1.7` | `PYTHON_IMAGE` and `# syntax=` in both Dockerfiles |
+| `node:24-slim` | `NODE_IMAGE` in `server.Dockerfile` only |
+| `postgres:17-alpine` | `compose.yaml` and the PostgreSQL service in `test.yml` |
 | `tonistiigi/binfmt`, `moby/buildkit` | `setup-qemu-action` `image` and `setup-buildx-action` `driver-opts` in `release.yml` |
 
-All are pinned to the multi-arch index digest. To update one, read the digest from the registry, for example `docker buildx imagetools inspect node:24-slim`, and replace tag and digest together. The server image’s Node build stage uses this digest pin; the WebUI jobs outside Docker in `test.yml` and `release.yml` use `node-version: lts/*`, not the same pinned runtime. `tests/test_delivery.py` checks the image pins.
+These container images are pinned to the multi-arch index digest. To update one, read the digest from the registry, for example `docker buildx imagetools inspect node:24-slim`, and replace tag and digest together. The server image builds the WebUI with the pinned Node image. The WebUI jobs outside Docker in `test.yml` and `release.yml` select the current Node LTS with `node-version: lts/*`. `tests/test_delivery.py` checks the image pins.
 
 ### Verifying a release
 
@@ -431,7 +445,7 @@ Set `CRAB_TOKEN` as a masked CI/CD variable and `CRAB_SERVER_URL` and `CRAB_PROJ
 
 On a cache miss, the GitLab job seeds its writable cache from the scanner image’s prepared databases in `/opt/crab/cache` when present. Build or supply a prefetched image for offline use.
 
-The cache key includes `CI_COMMIT_REF_PROTECTED`. Only branch pipelines on protected branches push the cache (`policy: pull-push`); merge request, unprotected and tag pipelines only pull. Unprotected refs do not read the protected key, and the template never pushes the unprotected key. On a cache miss the scan copies `/opt/crab/cache` from the image if present; without a prepared image or cache, fetch the databases before relying on an offline result. `crab-scan` refuses to run when `CRAB_CACHE_DIR` is a symlink, is tracked by git or is not a directory, because the scanned repository would then supply the vulnerability databases.
+The cache key includes `CI_COMMIT_REF_PROTECTED`. Only branch pipelines on protected branches push the cache (`policy: pull-push`); merge request, unprotected and tag pipelines only pull. Unprotected refs do not read the protected key, and the template never pushes the unprotected key. On unprotected refs, plan for a cold cache every time. Use a prefetched scanner image or set `CRAB_UPDATE_DB=true` on a connected runner. On a missing or empty cache the scan copies `/opt/crab/cache` from the image if present; without a prepared image or cache, fetch the databases before relying on an offline result. `crab-scan` refuses to run when `CRAB_CACHE_DIR` is a symlink, is tracked by git or is not a directory, because the scanned repository would then supply the vulnerability databases.
 
 ## Azure Pipelines
 

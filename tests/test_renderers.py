@@ -42,7 +42,7 @@ EXECUTIVE_KEYS = {"variant", "meta", "metaRows", "policy", "posture", "metrics",
                   "recommendations", "findings", "top", "executiveTop", "labels"}
 TECHNICAL_KEYS = {"variant", "meta", "metaRows", "policy", "posture", "frameworkHeaders", "frameworks",
                   "recommendations", "counts", "coverage", "coverage_complete", "comparison",
-                  "exceptions", "errors", "inventory", "findings", "top", "priorityLimit", "labels"}
+                  "exceptions", "errors", "inventory", "findings", "top", "priorityLimit", "labels", "profiles"}
 TECHNICAL_FINDING_KEYS = {"severity", "severityRank", "riskRank", "category", "categoryLabel", "kind", "kindLabel",
                           "rule", "title", "location", "message", "details", "signals", "status", "suppressed",
                           "fingerprint", "help", "search"}
@@ -118,6 +118,39 @@ def script_reads(variant):
 
 
 class RenderAllFormatsTests(unittest.TestCase):
+    def test_console_and_executive_coverage_distinguish_inputs_from_builtin_scopes(self):
+        from crab_risk_scan import runner
+
+        report = load()
+        report["container_coverage"] = {
+            "dockerfile": {"status": "complete", "targets": 1, "findings": 0, "reasons": []},
+            "compose": {"status": "partial", "targets": 2, "findings": 0, "reasons": ["parse_error"]},
+        }
+        report["imports"][0]["targets"] = 0
+        message = "9 of 10 inputs complete; 1 built-in scope partial or skipped"
+        console = "\n".join(runner.summary_lines(report, exit_code=2))
+        self.assertIn(message, console)
+        self.assertIn("Targets (input 1): bandit 0", console)
+        self.assertIn("Files checked by built-in rules: 42", console)
+        for fmt in ("markdown", "html", "docx"):
+            with self.subTest(fmt=fmt):
+                data = reports.render(report, fmt, template="executive")
+                if fmt == "docx":
+                    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                        data = archive.read("word/document.xml")
+                self.assertIn(message, data.decode())
+
+    def test_technical_coverage_keeps_targets_separate_from_findings(self):
+        report = load()
+        report["imports"][0]["targets"] = 0
+        markdown = reports.render(report, "markdown").decode()
+        self.assertIn("| Targets | Findings |", markdown)
+        self.assertIn("| bandit-default | 0 |", markdown)
+        self.assertIn("| crab-v1 | — |", markdown)
+        html = reports.render(report, "html").decode()
+        self.assertIn('"Targets", "Findings"', html)
+        self.assertEqual([row["targets"] for row in crab_data(html)["coverage"][:2]], [0, None])
+
     def test_every_format_renders_the_fixture_deterministically(self):
         report = load()
         for fmt in reports.FORMATS:
@@ -571,6 +604,13 @@ class DocxTests(unittest.TestCase):
         for section in ("Executive summary", "Scope and coverage", "Policy", "Findings by severity",
                         "Exceptions", "Appendix: methodology"):
             self.assertIn(section, technical)
+
+    def test_technical_coverage_target_counts(self):
+        report = load()
+        report["imports"][0]["targets"] = 0
+        document = self.docx.Document(io.BytesIO(reports.render(report, "docx")))
+        table = next(t for t in document.tables if t.cell(0, 0).text == "Input")
+        self.assertEqual([row.cells[-2].text for row in table.rows[:3]], ["Targets", "0", "—"])
 
     def test_framework_coverage_table(self):
         for variant in ("technical", "executive"):
