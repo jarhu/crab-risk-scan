@@ -1,6 +1,6 @@
-# Offline Trivy and OSV scans need a trusted database cache outside the checkout.
-# On a cold runner, set updateDb: true on a connected run.
-# The mounted cache starts empty even with a prefetched image. Missing databases cause exit 2.
+# Offline Trivy and OSV scans need databases in a trusted cache outside the checkout. An empty cacheDir is seeded
+# from the scanner image's prefetched databases (docker cp, no database download). Otherwise, or for CRAN, ConanCenter, Hackage or SwiftURL
+# lockfiles, set updateDb: true on a connected run or restore a trusted cache. A failed update is a warning; a missing database exits 2.
 # CRAB steps template for Azure Pipelines (Linux agents with Docker).
 #
 #   resources:
@@ -123,7 +123,7 @@ steps:
         fi
         (umask 077 && mkdir -p -- "$CRAB_RESULTS")
         # Relative cache paths resolve against $(Pipeline.Workspace), outside the scanned sources. Without
-        # cacheDir the job uses its own empty cache: the image's cache belongs to uid 10001.
+        # cacheDir the job uses its own cache in the agent temp folder, seeded below from the image when empty.
         cache="${CRAB_CACHE:-$AGENT_TEMPDIRECTORY/crab-cache}"
         case "$cache" in /*) ;; *) cache="$PIPELINE_WORKSPACE/$cache" ;; esac
         mkdir -p "$cache"
@@ -146,10 +146,24 @@ steps:
           esac
           docker_args+=(-v "$policy:/etc/crab-risk-scan/network-policy.json:ro")
         fi
+        # A job-local cache starts empty. Copy the scanner image's prefetched databases into it with docker cp: no
+        # container process runs, nothing comes from the sources, and the copy belongs to the agent user, who
+        # cannot read the image's uid-10001 OSV archives from inside a container.
+        if [ -z "$(ls -A -- "$cache")" ]; then
+          if seed="$(docker create "$CRAB_IMAGE")"; then
+            docker cp "$seed:/opt/crab/cache/." "$cache/" || echo "##vso[task.logissue type=warning]Could not copy the scanner image's databases."
+            docker rm "$seed" > /dev/null || true
+          fi
+          if [ -n "$(ls -A -- "$cache")" ]; then
+            echo "Seeded the empty database cache from the scanner image."
+          elif [ "$CRAB_UPDATE_DB" != "True" ]; then
+            echo "##vso[task.logissue type=warning]No vulnerability databases: the cache is empty and the image has none. With a lockfile, Trivy and OSV-Scanner fail (database_missing, exit 2). Set updateDb: true on a connected run or restore a trusted cache."
+          fi
+        fi
         scan_args=(ci "$CRAB_PATH" --output-dir "$CRAB_RESULTS" --engines "$CRAB_ENGINES"
           --annotations "$CRAB_ANNOTATIONS" --no-fail --cache-dir "$cache")
         if [ "$CRAB_UPDATE_DB" = "True" ]; then
-          docker run "${docker_args[@]}" "$CRAB_IMAGE" db update --cache-dir "$cache" "$CRAB_PATH"
+          docker run "${docker_args[@]}" "$CRAB_IMAGE" db update --cache-dir "$cache" "$CRAB_PATH" || echo "##vso[task.logissue type=warning]CRAB database update failed (exit $?); scanning with the cached databases."
         fi
         [ -n "$CRAB_POLICY" ] && scan_args+=(--policy "$CRAB_POLICY")
         [ -n "$CRAB_EXCEPTIONS" ] && scan_args+=(--exceptions "$CRAB_EXCEPTIONS")
@@ -177,6 +191,7 @@ steps:
         fi
         echo "##vso[task.setvariable variable=CRAB_RESULTS]$CRAB_RESULTS"
         echo "##vso[task.setvariable variable=CRAB_SCAN_STATUS]$status"
+        echo "##vso[task.setvariable variable=CRAB_SCAN_RAN]true"
         if [ "$status" -ne 0 ]; then exit "$status"; fi
         if [ ! -s "$CRAB_RESULTS/report.json" ]; then
           echo "##vso[task.logissue type=error]CRAB did not produce a report (exit $status)."
@@ -185,14 +200,14 @@ steps:
 
   - task: PublishBuildArtifacts@1
     displayName: Publish CodeAnalysisLogs (SARIF)
-    condition: succeededOrFailed()
+    condition: and(succeededOrFailed(), eq(variables['CRAB_SCAN_RAN'], 'true'))
     inputs:
       PathtoPublish: $(CRAB_RESULTS)/sarif
       ArtifactName: CodeAnalysisLogs
 
   - task: PublishPipelineArtifact@1
     displayName: Publish CRAB results
-    condition: succeededOrFailed()
+    condition: and(succeededOrFailed(), eq(variables['CRAB_SCAN_RAN'], 'true'))
     inputs:
       targetPath: $(CRAB_RESULTS)
       artifact: ${{ parameters.resultsArtifact }}

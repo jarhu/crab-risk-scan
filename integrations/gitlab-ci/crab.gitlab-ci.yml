@@ -8,6 +8,8 @@
 # A completed scan publishes fresh SARIF and Code Quality reports, including on policy violations.
 # An operational failure stops crab-scan. crab-gate evaluates the completed scan and returns exit 1
 # for a policy violation.
+# Offline Trivy and OSV scans need databases. A missing or empty cache is seeded from the image's /opt/crab/cache;
+# otherwise set CRAB_UPDATE_DB to true on a connected runner. A failed update is a warning; a missing database exits 2.
 
 variables:
   CRAB_IMAGE: ghcr.io/jarhu/crab-risk-scan:0.3.2
