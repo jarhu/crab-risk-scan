@@ -118,6 +118,19 @@ class ImagePinningTests(unittest.TestCase):
                 elif reference not in stages:
                     self.assertRegex(reference, DIGEST, f"{dockerfile.name} FROM {reference}")
 
+    def test_documented_webui_runtimes_match_the_builds(self):
+        guide = read(ROOT / "docs/ci.md")
+        dockerfile = read(ROOT / "deployments/docker/server.Dockerfile")
+        image = re.search(r"^ARG NODE_IMAGE=([^@]+)@sha256:", dockerfile, re.MULTILINE)
+        self.assertIsNotNone(image)
+        self.assertIn(f"`{image.group(1)}`", guide)
+        for workflow in ("test.yml", "release.yml"):
+            text = read(ROOT / ".github/workflows" / workflow)
+            versions = re.findall(r"^ +node-version: (\S+)", text, re.MULTILINE)
+            self.assertTrue(versions, workflow)
+            for version in versions:
+                self.assertIn(f"`node-version: {version}`", guide, workflow)
+
     def test_compose_external_images_are_pinned(self):
         text = read(ROOT / "compose.yaml")
         services = re.split(r"^  (?=\w[\w-]*:\n)", text.split("\nservices:\n", 1)[1].split("\nnetworks:", 1)[0],
@@ -1122,6 +1135,34 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("--owner", section)
         self.assertNotIn("--ignore-missing", section)
         self.assertNotRegex(section, r"oci://ghcr\.io/\S+:\d")
+
+
+class CiGuideTests(unittest.TestCase):
+    def test_plain_http_row_matches_the_runner(self):
+        from crab_risk_scan import runner
+
+        guide = read(ROOT / "docs" / "ci.md")
+        rows = re.findall(r"^\| Plain HTTP \|(.*)\|$", guide, re.MULTILINE)
+        self.assertEqual(len(rows), 1)
+        self.assertIn("Refused", rows[0])
+        self.assertNotIn("Allowed", rows[0])
+        for host in ("localhost", "127.0.0.1", "::1"):
+            self.assertIn(f"`{host}`", rows[0])
+        for url in ("http://localhost:8080", "http://127.0.0.1", "http://[::1]:8080"):
+            self.assertFalse(runner.base_is_insecure(runner.safe_url(url)), url)
+        for url in ("http://crab.example.com", "http://x.localhost"):
+            self.assertTrue(runner.base_is_insecure(runner.safe_url(url)), url)
+
+    def test_release_steps_tag_the_package_version(self):
+        guide = read(ROOT / "docs" / "ci.md")
+        section = guide[guide.index("### Release settings"):guide.index("## Repository security checks")]
+        tags = re.findall(r"git (?:tag|push origin) (v\S+?)[`\s]", section)
+        self.assertTrue(tags)
+        self.assertEqual(set(tags), {"v<VERSION>"})
+        self.assertIn("crab_risk_scan.__version__", section)
+        workflow = read(ROOT / ".github" / "workflows" / "release.yml")
+        self.assertIn("crab_risk_scan/__init__.py", workflow)
+        self.assertRegex(workflow, r'if \[ "v\$version" != "\$TAG" \]')
 
 
 class RequirementTests(unittest.TestCase):

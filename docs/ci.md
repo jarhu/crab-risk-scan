@@ -192,15 +192,16 @@ rm -rf /tmp/uv-venv
 
 | Input | Where |
 |---|---|
-| `python:3.13-slim`, `node:24-slim`, `docker/dockerfile:1.7` | `PYTHON_IMAGE`, `NODE_IMAGE` and `# syntax=` in both Dockerfiles |
-| `postgres:17-alpine` | `compose.yaml` |
+| `python:3.13-slim`, `docker/dockerfile:1.7` | `PYTHON_IMAGE` and `# syntax=` in both Dockerfiles |
+| `node:24-slim` | `NODE_IMAGE` in `server.Dockerfile` only |
+| `postgres:17-alpine` | `compose.yaml` and the PostgreSQL service in `test.yml` |
 | `tonistiigi/binfmt`, `moby/buildkit` | `setup-qemu-action` `image` and `setup-buildx-action` `driver-opts` in `release.yml` |
 
-All are pinned to the multi-arch index digest. To update one, read the digest from the registry, for example `docker buildx imagetools inspect node:24-slim`, and replace tag and digest together. The server image’s Node build stage uses this digest pin; the WebUI jobs outside Docker in `test.yml` and `release.yml` use `node-version: lts/*`, not the same pinned runtime. `tests/test_delivery.py` checks the image pins.
+These container images are pinned to the multi-arch index digest. To update one, read the digest from the registry, for example `docker buildx imagetools inspect node:24-slim`, and replace tag and digest together. The server image builds the WebUI with the pinned Node image. The WebUI jobs outside Docker in `test.yml` and `release.yml` select the current Node LTS with `node-version: lts/*`. `tests/test_delivery.py` checks the image pins.
 
 ### Verifying a release
 
-From the first release published after 11 December 2026, the GitHub Release `v<VERSION>` carries the qualified wheel and sdist, `SHA256SUMS` for both, and `crab-risk-scan-<VERSION>-release.json`. The manifest names the repository, tag, source commit, release workflow and run, the SHA-256 of both distributions, and the multi-architecture index digest of the scanner and server images with their `linux/amd64` and `linux/arm64` platform digests. The release workflow attests the wheel, sdist, `SHA256SUMS`, manifest and both image indexes with [GitHub artifact attestations](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) (SLSA provenance signed through Sigstore), checks the uploaded assets before it publishes the release, and then verifies every asset downloaded without credentials. Releases 0.3.0 to 0.3.2 have no such assets, and their image release tags were never promoted.
+From the first release published after 11 December 2026, the GitHub Release `v<VERSION>` carries the qualified wheel and sdist, `SHA256SUMS` for both, and `crab-risk-scan-<VERSION>-release.json`. The manifest names the repository, tag, source commit, release workflow and run, the SHA-256 of both distributions, and the multi-architecture index digest of the scanner and server images with their `linux/amd64` and `linux/arm64` platform digests. The release workflow attests the wheel, sdist, `SHA256SUMS`, manifest and both image indexes with [GitHub artifact attestations](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations) (SLSA provenance signed through Sigstore), checks the uploaded assets before it publishes the release, and then verifies every asset downloaded without credentials. Releases 0.3.0 to 0.3.2 have no such assets, and their image release tags were never promoted ([#260](https://github.com/jarhu/crab-risk-scan/issues/260)): the CI templates at `v0.3.0` to `v0.3.2` default to a scanner image tag that does not exist.
 
 Take the identity from the tag, never from a downloaded file. Stop if the tag lookup prints `STOP`: without the commit the later checks would not pin it. The commands use GitHub CLI options available in version 2.89. `sort | tail` selects the commit of an annotated tag (the `^{}` line) or the single line of a lightweight tag.
 
