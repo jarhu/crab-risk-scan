@@ -84,17 +84,56 @@ export function Pagination({ page, pageSize, total, onPage }: { page: number; pa
   );
 }
 
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** A modal side panel. Focus stays inside it while it is open and returns to the opening control when it closes. */
 export function Drawer({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const titleId = useId();
   const panel = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  // Focus moves into the drawer once, when it opens: a parent that renders again with a new `onClose` must
+  // not pull the focus back from the control the user is on. On close it returns to the opener if that is
+  // still on the page; a row removed by the reload that followed the change has no opener to return to.
   useEffect(() => {
+    const opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
     panel.current?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+      else document.getElementById("main")?.focus();
+    };
+  }, []);
+  // Escape closes the drawer; Tab and Shift+Tab stay inside it. The listener is on the window so that focus
+  // which has left the panel, for example when the focused control was removed, is brought back too. The
+  // focusable controls are read on each key press because forms in the drawer add and remove fields.
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        close.current();
+        return;
+      }
+      const root = panel.current;
+      if (event.key !== "Tab" || !root) return;
+      const items = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((item) => !item.closest("[hidden]"));
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = root.contains(active);
+      if (!first || !last) {
+        event.preventDefault();
+        root.focus();
+      } else if (event.shiftKey && (!inside || active === first || active === root)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (!inside || active === last)) {
+        event.preventDefault();
+        first.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, []);
   return (
     <div className="drawer-backdrop" onClick={onClose}>
       <div

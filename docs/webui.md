@@ -26,6 +26,8 @@ A paged list that shrinks below the page you are on, for example after you delet
 
 The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue.
 
+A drawer keeps Tab and Shift+Tab inside it while open and returns focus to the control that opened it when it closes, or to the main region when that control is gone. The Compare tabs move with the arrow keys, Home and End. An error while rendering shows a "Something went wrong" page with a link to the dashboard instead of a blank page.
+
 The scan detail page downloads JSON, SARIF, Markdown, HTML, CSV, GitLab Code Quality, CycloneDX VEX, DOCX technical, DOCX executive and, when available, the stored SBOM. The server renders reports on request using current exceptions; the stored gate result is from scan time. The SBOM endpoint returns the stored CycloneDX or SPDX document, even though the button says “CycloneDX”.
 
 ### Finding history
@@ -66,7 +68,7 @@ Hidden controls only make the interface simpler. The server enforces every permi
 | Untrusted text | Every API string is rendered as a React text node. The source contains no `dangerouslySetInnerHTML`. |
 | Links | Links built from data, such as repository URLs and `help_uri`, are rendered only for `http:` and `https:` URLs. Other values are shown as plain text. External links use `rel="noopener noreferrer nofollow"`. |
 | Download names | File names from `Content-Disposition` are reduced to `[A-Za-z0-9._-]` without path components. |
-| Post-login redirect | Only same-origin application paths are accepted as `next`. |
+| Post-login redirect | Only same-origin application paths are accepted as `next`. A value with control characters, spaces or a backslash, one whose path would resolve to another host after the URL parser removes dot segments, or one that points at `/login` opens the dashboard instead. |
 
 ## Development
 
@@ -85,7 +87,7 @@ On first start, set `CRAB_ADMIN_USERNAME` and `CRAB_ADMIN_PASSWORD` to create th
 |---|---|
 | `npm run dev` | Vite dev server with hot reload and the `/api` proxy. |
 | `npm run typecheck` | `tsc --noEmit` in strict mode. |
-| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth and errors, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, role-gated controls, complete worker, member and schedule lists, the return to the last page after a delete, the user form limits, and the scan detail compare and findings links. |
+| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth and errors, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, role-gated controls, complete worker, member and schedule lists, the return to the last page after a delete, the user form limits, the scan detail compare and findings links, the post-login destination and render error page, drawer focus and the Compare tabs keyboard. |
 | `npm run build` | Type check, then a production build into `crab_risk_scan/server/static/`. |
 
 ## Build output and packaging
