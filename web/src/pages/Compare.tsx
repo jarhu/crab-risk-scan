@@ -43,6 +43,8 @@ export default function Compare() {
 
   // WAI-ARIA tabs: arrow keys, Home and End select and focus a tab; only the selected tab is in the Tab order.
   function moveTab(event: KeyboardEvent<HTMLDivElement>) {
+    // Leave modified keys to the browser, such as Alt+ArrowLeft for Back.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const index = TABS.findIndex(({ key }) => key === tab);
     const target = { ArrowRight: index + 1, ArrowLeft: index - 1, Home: 0, End: TABS.length - 1 }[event.key];
     if (target === undefined) return;

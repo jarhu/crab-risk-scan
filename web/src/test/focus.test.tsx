@@ -56,6 +56,50 @@ describe("drawer focus", () => {
   });
 });
 
+describe("drawer focus edge cases", () => {
+  it("brings focus that left the panel back with Tab or Shift+Tab", async () => {
+    render(<Harness />);
+    await userEvent.click(screen.getByRole("button", { name: "Open" }));
+    screen.getByRole("button", { name: "Outside" }).focus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    screen.getByRole("button", { name: "Outside" }).focus();
+    await userEvent.tab({ shift: true });
+    expect(screen.getByRole("button", { name: /Render parent/ })).toHaveFocus();
+  });
+
+  it("moves focus to the main region when the opener is gone after closing", async () => {
+    function RowHarness() {
+      const [row, setRow] = useState(true);
+      const [open, setOpen] = useState(false);
+      return (
+        <main id="main" tabIndex={-1}>
+          {row ? (
+            <button type="button" onClick={() => setOpen(true)}>
+              Open row
+            </button>
+          ) : null}
+          {open ? (
+            <Drawer
+              title="Triage"
+              onClose={() => {
+                setOpen(false);
+                setRow(false);
+              }}
+            >
+              <p>Body</p>
+            </Drawer>
+          ) : null}
+        </main>
+      );
+    }
+    render(<RowHarness />);
+    await userEvent.click(screen.getByRole("button", { name: "Open row" }));
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+});
+
 describe("compare tabs", () => {
   it("move with the arrow keys, Home and End, keeping one tab in the Tab order", async () => {
     const finding = { fingerprint: "f".repeat(64), rule: "rule-new", severity: "high", category: "sast", producer: "bandit", path: "app.py", line: 1 };
@@ -82,6 +126,10 @@ describe("compare tabs", () => {
     expect(unverified).toHaveFocus();
     await userEvent.keyboard("{Home}");
     expect(added).toHaveFocus();
+    // Modified keys belong to the browser, such as Alt+ArrowRight for Forward.
+    await userEvent.keyboard("{Alt>}{ArrowRight}{/Alt}");
+    expect(added).toHaveFocus();
+    expect(added).toHaveAttribute("aria-selected", "true");
     expect(added).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("rule-new")).toBeInTheDocument();
   });
