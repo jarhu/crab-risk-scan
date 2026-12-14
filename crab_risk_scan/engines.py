@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import __version__, checkov_wheel, enginepolicy, integrity, netpolicy
-from .evidence import token
+from .evidence import relative_path, token
 from .reports.files import UnsafeOutputError, checked_parent, normalize
 from .rules import is_dockerfile
 
@@ -774,13 +774,29 @@ def inventory(root):
     return files
 
 
+def manifest_ecosystem(name):
+    if re.fullmatch(r"requirements.*\.txt", name):
+        return "PyPI"
+    if name.endswith(".deps.json"):
+        return "NuGet"
+    return LOCKFILES.get(name)
+
+
 def ecosystems(files):
-    found = {LOCKFILES[name] for name in files.names if name in LOCKFILES}
-    if any(re.fullmatch(r"requirements.*\.txt", name) for name in files.names):
-        found.add("PyPI")
-    if any(name.endswith(".deps.json") for name in files.names):
-        found.add("NuGet")
-    return found
+    return {eco for name in files.names if (eco := manifest_ecosystem(name))}
+
+
+def osv_manifests(files):
+    """Match the ecosystem inventory without reading files or emitting unsafe checkout paths."""
+    for path in files.paths:
+        if not manifest_ecosystem(PurePosixPath(path).name) or len(path) > 4096:
+            continue
+        try:
+            path.encode("utf-8")  # Unix file names can contain undecodable bytes.
+            if relative_path(path) == path:
+                yield path
+        except ValueError:
+            continue
 
 
 def rule_pack_suffixes(path=RULE_PACK):
@@ -1367,6 +1383,9 @@ def run_engines(options, work_root, *, archive=None, omit_image=False, into=None
                 status, reason = "failed", "lockfile_not_reported"
             elif expected:
                 meta["expected_lockfiles"] = expected
+        if name == "osv-scanner" and (status == "complete" or reason == "no_packages"):
+            # Only a live scan knows which manifests the engine could have reported.
+            meta["expected_manifests"] = sorted(osv_manifests(files))
         if truncated and status in {"complete", "partial", "skipped"}:
             status, reason = ("partial" if ctx.report.is_file() else "failed"), "inventory_truncated"
         meta["status"] = status

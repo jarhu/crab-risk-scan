@@ -51,6 +51,8 @@ The `osv` alias applies only to engine selection (`--engines`, job and schedule 
 
 OSV-Scanner searches files even when the checkout's `.gitignore` lists them. It reports packages with and without advisories. CRAB counts each normalized lockfile path once in `imports[].targets` if at least one package has a name, version and ecosystem. This excludes files with only unversioned packages. Only advisories produce findings. A lockfile can stay in scope after its last finding is fixed. A lower count leaves missing findings unverified. Equal counts cannot detect one source replacing another. The rule packs are `osv-offline-v2` and `osv-online-v2`. [Raw OSV reports](#keeping-raw-engine-reports) can include names and versions of packages with no findings.
 
+Check `imports[].unevaluated_manifests` for files without an evaluated package. A live OSV scan compares the lockfile sources with the same inventory used to select databases, including nested `requirements*.txt` files. A manifest can appear here because OSV omitted the file or reported only unversioned packages. A `no_packages` skip also lists the inventory. This detail does not change the exit status. Missing `uv.lock` and `package-lock.json` still trigger the separate incomplete-coverage check. Saved OSV imports and raw report replays can only show sources present in the supplied report.
+
 Every engine run uses these controls:
 
 | Control | Implementation |

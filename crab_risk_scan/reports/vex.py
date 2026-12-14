@@ -7,6 +7,7 @@ expired exception leaves the vulnerability ``in_triage``.
 import hashlib
 import uuid
 
+from ..cvss import score_severity
 from . import summary
 
 CATEGORIES = ("sca", "container")
@@ -25,18 +26,6 @@ def cvss_method(vector):
     if vector.startswith(("AV:", "(AV:")):
         return "CVSSv2"
     return "other"
-
-
-def score_severity(score):
-    if score >= 9.0:
-        return "critical"
-    if score >= 7.0:
-        return "high"
-    if score >= 4.0:
-        return "medium"
-    if score > 0.0:
-        return "low"
-    return "none"
 
 
 def ratings(finding):

@@ -99,7 +99,12 @@ class InfrastructureTests(unittest.TestCase):
             target = Path(tmp) / "src"
             target.mkdir()
             (target / "requirements.txt").write_text("requests==2.19.0\n")
+            (target / "tools").mkdir()
+            (target / "tools/requirements-dev.txt").write_text("crab-synthetic-unpinned\n")
             report = engine_run(self, target, "trivy,osv-scanner", 1)
+            osv = next(row for row in report["imports"] if row["producer"] == "osv")
+            self.assertEqual(osv["targets"], 1)
+            self.assertEqual(osv["unevaluated_manifests"], ["tools/requirements-dev.txt"])
             producers = {f["producer"] for f in report["findings"]}
             self.assertEqual(producers, {"trivy", "osv"})
             self.assertTrue(all(f["package"]["name"] == "requests" for f in report["findings"]))

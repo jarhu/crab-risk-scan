@@ -200,6 +200,8 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
             continue
         if status == "skipped":
             entry.update(status="skipped", reason=identifier(meta.get("reason")) or "not_applicable")
+            if name == "osv" and entry["reason"] == "no_packages" and meta.get("expected_manifests"):
+                entry["unevaluated_manifests"] = meta["expected_manifests"]
             if name == "checkov":
                 _checkov_coverage(entry, meta)
             continue
@@ -214,6 +216,8 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
             doc = load_json(path)
             if name == "trivy-image" and entry["origin"] == "engine" and "archive" in meta:
                 batch = trivy(doc, root, image=True, archive=meta["archive"])
+            elif name == "osv":
+                batch = ADAPTERS[name](doc, root, expected_manifests=meta.get("expected_manifests", ()))
             elif name == "gitleaks":
                 batch = gitleaks(doc, root, version=version)
             else:
