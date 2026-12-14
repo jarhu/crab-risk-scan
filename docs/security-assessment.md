@@ -124,7 +124,7 @@ The release workflow from [#97][i97] attaches `SHA256SUMS` and a release manifes
 
 ### v0.3.2
 
-v0.3.2 predates that workflow. Its [tag run][run-v032] (attempt 1, 6 December 2026) uploaded the wheel and sdist to PyPI with PEP 740 attestations from the `pypi` environment of `release.yml`. The step after the upload, which checks the published files before images are promoted, failed. Image promotion and the post-publication checks were skipped, and a re-run still awaits approval ([#260][i260]). As a result:
+v0.3.2 predates that workflow. Its [tag run][run-v032] (attempt 1, 6 December 2026) uploaded the wheel and sdist to PyPI with PEP 740 attestations from the `pypi` environment of `release.yml`. The step after the upload, which checks the published files before images are promoted, failed. Image promotion and the post-publication checks were skipped. The second attempt was cancelled on 12 December 2026 while waiting for PyPI approval ([#260][i260]). As a result:
 
 - The PyPI wheel `crab_risk_scan-0.3.2-py3-none-any.whl` has SHA-256 `8c512b349676956be938e9b721400f6bdc7af194de3d2a8f40ed3a879a70849c`, and its [PEP 740 provenance][pypi-v032] names the publisher above. It shows who uploaded the file, not the commit it was built from.
 - The GitHub Release has no assets: no `SHA256SUMS` and no release manifest. `gh attestation verify` finds no attestation for the wheel (HTTP 404).
