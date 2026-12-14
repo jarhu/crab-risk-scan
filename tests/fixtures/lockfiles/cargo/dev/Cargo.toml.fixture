@@ -1,0 +1,9 @@
+[package]
+name = "crab-fixture"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+
+[dev-dependencies]
+smallvec = "=1.13.2"

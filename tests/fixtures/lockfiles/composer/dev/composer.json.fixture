@@ -1,0 +1,7 @@
+{
+    "name": "crab/fixture",
+    "require": {},
+    "require-dev": {
+        "psr/log": "3.0.2"
+    }
+}

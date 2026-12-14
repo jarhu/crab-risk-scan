@@ -10,11 +10,57 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from crab_risk_scan.engines import load_lock
+from crab_risk_scan.engines import REPORTED_LOCKFILES, load_lock
+from crab_risk_scan.evidence import relative_path
 from test_live_engines import engine_run
 from test_reports import cli
 
 TOKEN = "ghp_" + "SYNTHETICCANARY0001" + "k7Qz2RmX9vLb4TfNw"  # synthetic, 36 characters after the prefix
+LOCKFILE_FIXTURES = Path(__file__).resolve().parent / "fixtures/lockfiles"
+LOCKFILE_CANARY = "CRAB_SYNTHETIC_CANARY_131"
+LOCKFILE_VARIANTS = ("runtime", "dev", "none", "malformed")
+# Variants of each fixture that the pinned engine lists as a source (#131). A name belongs in
+# engines.REPORTED_LOCKFILES exactly when its runtime and dev variants are reported. Lenient parsers
+# report some malformed files; lockfiles without external packages are often omitted.
+LOCKFILE_SOURCES = {
+    "uv": ("uv.lock", {"trivy": {"runtime", "dev", "none"}, "osv": {"runtime", "dev"}}),
+    "npm": ("package-lock.json", {"trivy": {"runtime", "dev"}, "osv": {"runtime", "dev"}}),
+    "npm-shrinkwrap": ("npm-shrinkwrap.json", {"trivy": set(), "osv": {"runtime", "dev"}}),
+    "yarn": ("yarn.lock", {"trivy": {"runtime", "dev"}, "osv": {"runtime", "dev", "malformed"}}),
+    "pnpm": ("pnpm-lock.yaml", {"trivy": {"runtime", "dev"}, "osv": {"runtime", "dev"}}),
+    "bun": ("bun.lock", {"trivy": {"runtime", "dev"}, "osv": {"runtime", "dev"}}),
+    "pipenv": ("Pipfile.lock", {"trivy": {"runtime"}, "osv": {"runtime", "dev"}}),
+    "poetry": ("poetry.lock", {"trivy": {"runtime", "dev"}, "osv": {"runtime", "dev"}}),
+    "pdm": ("pdm.lock", {"trivy": set(), "osv": {"runtime", "dev"}}),
+    "cargo": ("Cargo.lock", {"trivy": {"runtime", "dev", "none"}, "osv": {"runtime", "dev", "none"}}),
+    "bundler": ("Gemfile.lock", {"trivy": {"runtime", "dev", "malformed"}, "osv": {"runtime", "dev"}}),
+    "composer": ("composer.lock", {"trivy": {"runtime", "dev"}, "osv": {"runtime", "dev"}}),
+}
+
+
+def lockfile_fixture(target, slug, variant):
+    """Copy one synthetic fixture; the .fixture suffix keeps dependency tooling away from the repository copy."""
+    folder = target / slug / variant
+    folder.mkdir(parents=True)
+    for source in (LOCKFILE_FIXTURES / slug / variant).iterdir():
+        shutil.copyfile(source, folder / source.name.removesuffix(".fixture"))
+
+
+def dependency_scan(test, target, raw, *statuses):
+    """Run the live dependency engines; return the report and the sources each engine listed."""
+    run = cli("scan", target, "--engines", "trivy,osv-scanner", "--keep-raw", raw)
+    test.assertIn(run.returncode, statuses, run.stderr + run.stdout[:3000])
+    test.assertNotIn(LOCKFILE_CANARY, run.stdout + run.stderr)
+    report = json.loads(run.stdout)
+    sources = {"trivy": set(), "osv": set()}
+    for path in raw.glob("*.json"):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if path.name.endswith("-trivy.json"):
+            sources["trivy"] = {relative_path(r["Target"], target) for r in doc.get("Results") or []}
+        elif path.name.endswith("-osv.json"):
+            sources["osv"] = {relative_path(r["source"]["path"], target) for r in doc["results"]
+                              if r["source"]["type"] == "lockfile"}
+    return report, sources
 
 
 @unittest.skipUnless(os.getenv("CRAB_ENGINE_DIR"), "requires engines installed with `engines install`")
@@ -127,6 +173,48 @@ class InfrastructureTests(unittest.TestCase):
                               ("osv", "tools/package-lock.json", "lodash")})
             osv = next(row for row in report["imports"] if row["producer"] == "osv")
             self.assertEqual((osv["targets"], osv["rule_pack"]), (2, "osv-offline-v2"))
+
+    @unittest.skipUnless(os.getenv("CRAB_CACHE_DIR"), "requires databases prepared with `db update`")
+    def test_reconciled_lockfiles_match_engine_sources(self):
+        engines = {"trivy": "trivy", "osv": "osv-scanner"}
+        self.assertEqual(sorted(p.name for p in LOCKFILE_FIXTURES.iterdir() if p.is_dir()), sorted(LOCKFILE_SOURCES))
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "src"
+            for slug in LOCKFILE_SOURCES:
+                for variant in LOCKFILE_VARIANTS:
+                    lockfile_fixture(target, slug, variant)
+            report, sources = dependency_scan(self, target, Path(tmp) / "raw", 2)
+            for producer, engine in engines.items():
+                reconciled = REPORTED_LOCKFILES[engine]
+                with self.subTest(producer=producer):
+                    entry = next(row for row in report["imports"] if row["producer"] == producer)
+                    self.assertEqual((entry["origin"], entry["status"], entry["reason"]),
+                                     ("engine", "partial", "lockfile_not_reported"))
+                    omitted = set()
+                    for slug, (name, reported) in LOCKFILE_SOURCES.items():
+                        self.assertEqual(name in reconciled, {"runtime", "dev"} <= reported[producer], name)
+                        for variant in LOCKFILE_VARIANTS:
+                            path = f"{slug}/{variant}/{name}"
+                            self.assertEqual(path in sources[producer], variant in reported[producer], path)
+                            if name in reconciled and variant not in reported[producer]:
+                                omitted.add(path)
+                    self.assertEqual({e["path"] for e in report["errors"] if e.get("producer") == producer}, omitted)
+                    self.assertEqual({e["reason"] for e in report["errors"] if e.get("producer") == producer},
+                                     {"lockfile_not_reported"})
+
+    @unittest.skipUnless(os.getenv("CRAB_CACHE_DIR"), "requires databases prepared with `db update`")
+    def test_unparsed_only_lockfile_fails_osv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "src"
+            lockfile_fixture(target, "poetry", "malformed")
+            report, sources = dependency_scan(self, target, Path(tmp) / "raw", 2)
+            self.assertEqual(sources, {"trivy": set(), "osv": set()})
+            self.assertEqual([(row["producer"], row["status"], row["reason"]) for row in report["imports"]],
+                             [("trivy", "partial", "lockfile_not_reported"),
+                              ("osv", "failed", "lockfile_not_reported")])
+            self.assertEqual([(e["producer"], e.get("path"), e["reason"]) for e in report["errors"]],
+                             [("trivy", "poetry/malformed/poetry.lock", "lockfile_not_reported"),
+                              ("osv", None, "producer_failed")])
 
     def test_sbom_formats_from_one_run(self):
         root = Path(__file__).resolve().parents[1] / "examples/inventory"

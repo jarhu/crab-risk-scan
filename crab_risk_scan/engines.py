@@ -91,6 +91,18 @@ LOCKFILES = {
     "renv.lock": "CRAN", "Package.resolved": "SwiftURL", "conan.lock": "ConanCenter",
     "cabal.project.freeze": "Hackage", "stack.yaml.lock": "Hackage",
 }
+# Lockfiles that a live engine must list as a source (#131). An omitted one, for example a file the
+# engine could not parse, makes the import partial or failed. A name is listed only while
+# tests/test_live_infrastructure.py confirms that the pinned engine reports it with a runtime and with a
+# dev-only dependency. Trivy 0.76.2 skips npm-shrinkwrap.json and pdm.lock and reads only the default
+# section of Pipfile.lock. Manifests such as requirements*.txt, *.deps.json, go.mod and pom.xml stay
+# informational in OSV's unevaluated_manifests.
+_SHARED_LOCKFILES = frozenset({"uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
+                               "poetry.lock", "Cargo.lock", "Gemfile.lock", "composer.lock"})
+REPORTED_LOCKFILES = {
+    "trivy": _SHARED_LOCKFILES,
+    "osv-scanner": _SHARED_LOCKFILES | {"npm-shrinkwrap.json", "Pipfile.lock", "pdm.lock"},
+}
 OSV_DEFAULT_ECOSYSTEMS = ("npm", "PyPI", "crates.io", "Go", "Maven", "NuGet", "RubyGems", "Packagist",
                           "Pub", "Hex")
 OSV_DATABASE_URL = "https://osv-vulnerabilities.storage.googleapis.com/{}/all.zip"
@@ -782,6 +794,13 @@ def manifest_ecosystem(name):
     return LOCKFILES.get(name)
 
 
+def reported_lockfiles(name, files):
+    """Checkout lockfiles that the live engine `name` must report as sources."""
+    names = REPORTED_LOCKFILES.get(name, frozenset())
+    return [path for path in files.paths
+            if (parts := PurePosixPath(path).parts)[-1] in names and "node_modules" not in parts]
+
+
 def ecosystems(files):
     return {eco for name in files.names if (eco := manifest_ecosystem(name))}
 
@@ -1377,8 +1396,9 @@ def run_engines(options, work_root, *, archive=None, omit_image=False, into=None
             # The cached list is exactly the set passed to the successful batches.
             meta["targets"] = len(_shellcheck_files(files))
         if name in {"trivy", "osv-scanner"} and status in {"complete", "skipped"}:
-            # Start with lockfiles supported by both live scanners. Saved imports can cover a subset.
-            expected = [path for path in files.paths if PurePosixPath(path).name in {"uv.lock", "package-lock.json"}]
+            # Only a live scan knows the checkout's lockfiles; saved imports are not reconciled. Installed
+            # packages under node_modules are not project lockfiles.
+            expected = reported_lockfiles(name, files)
             if expected and status == "skipped" and reason == "no_packages":
                 status, reason = "failed", "lockfile_not_reported"
             elif expected:

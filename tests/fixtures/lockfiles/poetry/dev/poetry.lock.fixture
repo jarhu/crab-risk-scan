@@ -1,0 +1,13 @@
+[[package]]
+name = "idna"
+version = "3.10"
+description = ""
+optional = false
+python-versions = ">=3.6"
+groups = ["dev"]
+files = []
+
+[metadata]
+lock-version = "2.1"
+python-versions = ">=3.9"
+content-hash = "0000000000000000000000000000000000000000000000000000000000000000"
