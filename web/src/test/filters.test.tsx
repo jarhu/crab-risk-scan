@@ -14,6 +14,12 @@ describe("finding filter state", () => {
     expect(filtersToParams(EMPTY_FILTERS).toString()).toBe("");
   });
 
+  it("keeps producer names up to the server's limit", () => {
+    const long = "p".repeat(300);
+    expect(filtersFromParams(new URLSearchParams({ producer: long })).producer).toBe(long);
+    expect(filtersFromParams(new URLSearchParams({ producer: "p".repeat(600) })).producer).toHaveLength(500);
+  });
+
   it("round-trips the ownership filters and drops an unknown ownership state", () => {
     const filters = filtersFromParams(new URLSearchParams("ownership=shared&owner=none&service=payments"));
     expect(filters).toEqual({ ...EMPTY_FILTERS, service: "payments", owner: "none", ownership: "shared" });
