@@ -19,7 +19,7 @@ from .compose import (DEFAULT_ADMIN_PORTS, ComposeSettings, inspect_compose, is_
 from .evidence import INVALID, LEVELS, flow_path, network_path, token
 from .image_config import ImageArchiveError, iter_platforms, prepare_image
 from . import dockerfile_build as build_checks
-from . import image_comparison, image_lifecycle, image_reference_policy, image_secrets, image_trust
+from . import image_comparison, image_lifecycle, image_reference_policy, image_secrets, image_trust, powershell
 from .image_provenance import DIGEST as IMAGE_DIGEST, base_evidence
 from .image_targets import Inventory, parse_platform
 from .jinja import inspect_jinja
@@ -45,7 +45,9 @@ FAMILIES = {suffix: family for family, (_, suffixes) in PARSERS.items() for suff
 PARSER_ERRORS = {(ImportError, "Mojo grammar required"): "mojo_grammar_required",
                  (ValueError, "Mojo syntax unsupported"): "mojo_syntax_unsupported",
                  (ValueError, "invalid template input"): "invalid_template_input",
-                 (ValueError, "unsupported template syntax"): "unsupported_template_syntax"}
+                 (ValueError, "unsupported template syntax"): "unsupported_template_syntax",
+                 (ValueError, "PowerShell encoding unsupported"): "powershell_encoding_unsupported",
+                 (ValueError, "PowerShell nesting limit"): "powershell_nesting_limit"}
 OPTIONAL_MODULES = frozenset(m for modules, _ in PARSERS.values() for m in modules)
 # The `compose` extra; without it Compose files are skipped like a missing parser family.
 COMPOSE_PARSER = ("yaml",)
@@ -209,6 +211,7 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
     text_checks = {".html": html, ".htm": html, ".sql": postgres, ".mojo": check_mojo, ".🔥": check_mojo}
 
     text_checks.update(dict.fromkeys((".j2", ".jinja", ".jinja2"), inspect_jinja))
+    text_checks.update(dict.fromkeys(powershell.SUFFIXES, powershell.inspect))
 
     def walk_error(exc):
         errors.append({"path": Path(exc.filename).relative_to(root).as_posix(), "reason": "walk_error"})
@@ -258,6 +261,9 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                         lines = raw.split(b"\n", 2)[:2]
                         declared = any(re.match(rb"^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+", line) for line in lines)
                         source = raw if declared else raw.decode("utf-8-sig")
+                    elif scope is None and check is powershell.inspect:
+                        # UTF-16 with a BOM, else UTF-8, else cp1252; NUL bytes without a BOM are rejected.
+                        source = powershell.decode(raw)
                     else:
                         source = raw.decode("utf-8-sig")
                     if scope:

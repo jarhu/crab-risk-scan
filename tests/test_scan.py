@@ -405,6 +405,8 @@ class ScanTests(unittest.TestCase):
                  ValueError("SQL parser error"): "ValueError",  # SQL reports partial coverage, not raises.
                  ValueError("Mojo syntax unsupported"): "ValueError.mojo_syntax_unsupported",
                  ImportError("Mojo grammar required"): "ImportError.mojo_grammar_required",
+                 ValueError("PowerShell encoding unsupported"): "ValueError.powershell_encoding_unsupported",
+                 ValueError("PowerShell nesting limit"): "ValueError.powershell_nesting_limit",
                  missing: "ModuleNotFoundError.missing_optional_parser",
                  ImportError("private_canary", name="jinja2"): "ImportError.missing_optional_parser",
                  ImportError("private_canary", name="yaml"): "ImportError",
