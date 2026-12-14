@@ -483,7 +483,7 @@ def embed_json(value):
     return text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def finding_view(finding, risk_rank):
+def finding_view(finding, risk_rank, related=()):
     details = []
     if finding.get("cwe"):
         details.append("CWE: " + ", ".join(finding["cwe"]))
@@ -513,6 +513,8 @@ def finding_view(finding, risk_rank):
     if exception:
         status = summary.EXCEPTION_LABELS.get(exception.get("status"), exception.get("status") or "")
         details.append("Exception: " + status + (f" ({exception['reason']})" if exception.get("reason") else ""))
+    if related:
+        details.append("Correlated with: " + ", ".join(map(summary.related_label, related)))
     view = {
         "severity": finding["severity"],
         "severityRank": summary.SEVERITY_RANK[finding["severity"]],
@@ -547,9 +549,10 @@ def executive_view(finding):
 
 
 def technical_payload(report, model):
-    order = {id(finding): rank for rank, finding in enumerate(model["top"])}
+    order = {id(finding): rank for rank, finding in enumerate(model["ranked"])}
+    leads = {id(finding) for finding in model["top"]}
     findings = report["findings"]
-    open_count = len(model["top"])
+    open_count = len(model["ranked"])
     ranks = []
     extra = open_count
     for finding in findings:
@@ -558,8 +561,10 @@ def technical_payload(report, model):
         else:
             ranks.append(extra)
             extra += 1
-    views = [finding_view(finding, rank) for finding, rank in zip(findings, ranks)]
-    top = sorted((index for index, finding in enumerate(findings) if id(finding) in order), key=lambda i: ranks[i])
+    related = model["related"]
+    views = [finding_view(finding, rank, related.get(id(finding), ())) for finding, rank in zip(findings, ranks)]
+    # One priority row per correlation group: the lead's position, in risk order.
+    top = sorted((index for index, finding in enumerate(findings) if id(finding) in leads), key=lambda i: ranks[i])
     comparison = model["comparison"]
     if comparison:
         comparison = {

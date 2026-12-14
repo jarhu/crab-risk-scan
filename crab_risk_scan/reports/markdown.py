@@ -153,16 +153,20 @@ def priority_lines(model):
         return ["No open findings.", ""]
     rows = []
     for number, finding in enumerate(top[:PRIORITY_LIMIT], 1):
-        rows.append([str(number), summary.SEVERITY_LABELS[finding["severity"]], esc(summary.title(finding)),
+        name = summary.title(finding)
+        also = summary.also_rules(finding, model["related"].get(id(finding), ()))
+        if also:
+            name += f" (also {', '.join(also)})"
+        rows.append([str(number), summary.SEVERITY_LABELS[finding["severity"]], esc(name),
                      esc(summary.location(finding)), esc(", ".join(summary.signal_labels(finding))),
                      fix_text(finding)])
     lines = table(["#", "Severity", "Finding", "Location", "Signals", "Fix"], rows)
     if len(top) > PRIORITY_LIMIT:
-        lines += [f"{len(top) - PRIORITY_LIMIT} more open findings are listed in the details below.", ""]
+        lines += [f"{len(top) - PRIORITY_LIMIT} more open finding groups are listed in the details below.", ""]
     return lines
 
 
-def detail_cells(finding):
+def detail_cells(finding, related=()):
     from ..image_provenance import labels
     parts = labels(finding)
     if finding.get("cwe"):
@@ -174,10 +178,13 @@ def detail_cells(finding):
     if finding.get("license"):
         parts.append("License " + finding["license"])
     parts.extend(summary.signal_labels(finding))
+    if related:
+        parts.append("Correlated with " + ", ".join(map(summary.related_label, related)))
     return esc("; ".join(parts))
 
 
-def details_lines(report):
+def details_lines(report, related=None):
+    related = summary.related(report) if related is None else related
     lines = []
     for category in summary.CATEGORIES:
         findings = [f for f in report["findings"] if f["category"] == category]
@@ -188,7 +195,8 @@ def details_lines(report):
         for finding in findings:
             rule = link(summary.rule_id(finding), finding.get("help_uri"))
             rows.append([summary.SEVERITY_LABELS[finding["severity"]], rule, esc(summary.title(finding)),
-                         esc(summary.location(finding)), esc(finding["message"]), detail_cells(finding),
+                         esc(summary.location(finding)), esc(finding["message"]),
+                         detail_cells(finding, related.get(id(finding), ())),
                          esc(summary.KIND_LABELS[finding["kind"]]), esc(summary.status_label(finding)),
                          esc(finding["fingerprint"][:12])])
         lines += table(["Severity", "Rule", "Finding", "Location", "Guidance", "Details", "Kind", "Status",
@@ -329,10 +337,11 @@ def technical(report, generated_at=None):
         lines += ["## Ownership", ""] + ownership_lines(report)
     lines += ["## Comparison", ""] + comparison_lines(model)
     lines += ["## Prioritized findings", "",
-              "Order: known exploited and malicious first, then severity, EPSS and CVSS.", ""]
+              "Order: known exploited and malicious first, then severity, EPSS and CVSS. "
+              "One row per correlation group; the details below list every observation.", ""]
     lines += priority_lines(model)
     lines += ["## Recommendations", ""] + recommendation_lines(model)
-    lines += ["## Findings by category", ""] + details_lines(report)
+    lines += ["## Findings by category", ""] + details_lines(report, model["related"])
     lines += ["## Exceptions", ""] + exception_lines(model)
     lines += ["## Expired and stale exceptions", ""] + stale_lines(model)
     lines += ["## Errors", ""] + error_lines(model)
