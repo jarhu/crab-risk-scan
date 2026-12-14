@@ -309,19 +309,26 @@ def top_risks(report, limit=None):
     return ranked if limit is None else ranked[:limit]
 
 
+def group_severity(members):
+    """The severity of a correlation group: that of its most severe open member, as the policy gates count it."""
+    return min((f["severity"] for f in members if is_open(f)),
+               key=lambda level: SEVERITY_RANK.get(level, len(SEVERITIES)))
+
+
 def counts(report):
-    """Open correlation groups by their lead's severity, category and kind; `suppressed` counts the groups
-    whose every member is suppressed."""
+    """Open correlation groups by their most severe open member's severity and by their lead's category and
+    kind; `suppressed` counts the groups whose every member is suppressed."""
     severity = dict.fromkeys(SEVERITIES, 0)
     category = dict.fromkeys(CATEGORIES, 0)
     kind = dict.fromkeys(KINDS, 0)
     matrix = {name: dict.fromkeys(SEVERITIES, 0) for name in CATEGORIES}
     opened = open_units(report)
-    for _, finding, _ in opened:
-        severity[finding["severity"]] = severity.get(finding["severity"], 0) + 1
+    for _, finding, members in opened:
+        level = group_severity(members)
+        severity[level] = severity.get(level, 0) + 1
         category[finding["category"]] = category.get(finding["category"], 0) + 1
         kind[finding["kind"]] = kind.get(finding["kind"], 0) + 1
-        matrix.setdefault(finding["category"], dict.fromkeys(SEVERITIES, 0))[finding["severity"]] += 1
+        matrix.setdefault(finding["category"], dict.fromkeys(SEVERITIES, 0))[level] += 1
     total = sum(severity.values())
     suppressed = len(units(report)) - len(opened)
     return {"severity": severity, "category": category, "kind": kind, "matrix": matrix,

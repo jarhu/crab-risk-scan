@@ -40,7 +40,7 @@ The standard human-readable reports use the same summary model. Policy gates, su
 
 | Element | Rule |
 |---|---|
-| Counts | Correlation groups with an open (unsuppressed) member, by their lead's severity, category and kind. Suppressed counts groups without an open member |
+| Counts | Correlation groups with an open (unsuppressed) member, by the severity of their most severe open member (as the policy gates count them) and by their lead's category and kind. Suppressed counts groups without an open member |
 | Policy status | `incomplete` when the report has errors, else `passed` or `failed` |
 | Coverage | One row per engine, imported report or built-in scope, with target and finding counts. Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
 | Prioritization | KEV and malicious findings first, then severity, EPSS score and CVSS score |

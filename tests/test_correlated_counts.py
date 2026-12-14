@@ -172,6 +172,24 @@ class CorrelatedCountTests(unittest.TestCase):
         self.assertEqual(report["policy"]["violations"], [{"gate": "max:high", "count": 1, "limit": 0}])
         self.assertEqual(run.returncode, 1, run.stderr)
 
+    def test_summary_severity_matches_policy_when_lead_is_less_severe(self):
+        from crab_risk_scan.reports import summary
+        trivy = self.save("trivy-0301.json", trivy_doc([("CVE-2099-0301", "HIGH")]))
+        osv = self.save("osv-0301.json", osv_doc([{"id": "GHSA-crab-demo-0301", "aliases": ["CVE-2099-0301"],
+                                                   "database_specific": {"severity": "MODERATE"}}]))
+        _, report = self.scan("--trivy", trivy, "--osv", osv)
+        self.assertEqual(len(report["groups"]), 1)
+        # Only the medium member carries KEV, so it leads the group in the risk order.
+        medium = next(f for f in report["findings"] if f["severity"] == "medium")
+        medium["kev"] = True
+        self.assertIs(summary.top_risks(report)[0], medium)
+        run, policy = self.gate(report, "--fail-on", "high")
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertEqual(policy["actionable"], 1)
+        counts = summary.counts(report)
+        self.assertEqual((counts["severity"]["high"], counts["severity"]["medium"], counts["total"]), (1, 0, 1))
+        self.assertEqual(counts["matrix"]["sca"]["high"], 1)
+
     def test_partial_exception_keeps_group_open(self):
         first = by_rule(self.report, "trivy", "CVE-2099-0101")["fingerprint"]
         run, policy = self.gate(self.report, "--exceptions", self.exceptions(first, name="one.json"))
