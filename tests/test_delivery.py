@@ -998,6 +998,21 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
                 self.assertIn("Discarding the restored cache", result.stdout)
                 self.assertTrue(report)
 
+    def test_restored_non_directory_is_discarded_only_outside_protected_refs(self):
+        def prepare(project):
+            self.init(project)
+            (project / ".crab-cache").write_text("planted")
+
+        result, _, report = self.run_scan(prepare, scenario="image-cache",
+                                          ci={"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_REF_PROTECTED": "false"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Discarding the restored cache", result.stdout)
+        self.assertTrue(report)
+
+        result, _, _ = self.run_scan(prepare, ci=self.PROTECTED_PUSH)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("it is not a directory", result.stdout)
+
     def test_protected_tag_and_schedule_pipelines_keep_the_cache(self):
         def inspect(project):
             self.assertEqual((project / ".crab-cache" / "db").read_text(), "cached")

@@ -113,7 +113,7 @@ crab-scan:
       # Any pipeline on an unprotected ref can write the unprotected cache key. Merge request and unprotected
       # pipelines discard what GitLab restored and start from the scanner image.
       if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] || [ "$CI_COMMIT_REF_PROTECTED" != "true" ]; then
-        if [ -d "$CRAB_CACHE_DIR" ]; then
+        if [ -e "$CRAB_CACHE_DIR" ]; then
           echo "Discarding the restored cache: only protected branch and tag pipelines use it."
           rm -rf -- "$CRAB_CACHE_DIR" || { echo "Could not discard $CRAB_CACHE_DIR."; exit 2; }
         fi
