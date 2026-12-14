@@ -68,3 +68,21 @@ it("does not restore the login response's user after a 401 from the membership c
   expect(client.getToken()).toBeNull();
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
 });
+
+it.each([
+  ["503", () => jsonResponse({ detail: "Database unavailable" }, 503), "The server could not confirm your session. Database unavailable"],
+  ["network error", () => {
+    throw new TypeError("offline");
+  }, "The server could not be reached."],
+] as const)("explains a %s on the retry screen", async (_failure, handler, message) => {
+  start(handler);
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+});
+
+it("lets the user discard an unverified session and sign in again", async () => {
+  const { client, fetchSpy } = start(() => jsonResponse({}, 500));
+  await userEvent.click(await screen.findByRole("button", { name: "Sign in again" }));
+  expect(await screen.findByRole("heading", { name: "Sign in to CRAB" })).toBeInTheDocument();
+  expect(client.getToken()).toBeNull();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+});

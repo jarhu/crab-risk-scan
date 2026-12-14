@@ -54,7 +54,7 @@ The earlier credential stays unverified when the same producer still reports cre
 | Project `viewer` | Read-only access. Some Jobs, Schedules and Settings tabs may be visible even when the API refuses access ([#115](https://github.com/jarhu/crab-risk-scan/issues/115)). |
 | Global `member` without membership | An empty project list. |
 
-Hidden controls only make the interface simpler. The server enforces every permission. When it returns 403, the page shows the server's `detail` message, and a 401 clears the session and opens the login page. If the initial `/auth/me` check fails for another reason, such as a network interruption or a 503 response, the browser keeps the token and shows **Retry**. The requested page stays hidden until the server confirms the session.
+Hidden controls only make the interface simpler. The server enforces every permission. When it returns 403, the page shows the server's `detail` message, and a 401 clears the session and opens the login page. If the initial `/auth/me` check fails for another reason, such as a network interruption or a 503 response, the browser keeps the token and shows the reason with **Retry**. The requested page stays hidden until the server confirms the session. **Sign in again** discards the stored token in this browser only and opens the login page; it does not end the session on the server, which expires on its own schedule.
 
 ## Security properties
 
