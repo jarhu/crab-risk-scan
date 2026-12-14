@@ -112,7 +112,7 @@ export function AuthProvider({ children, client = defaultApi, initialUser }: { c
   }, [status, user, client, login, logout, expire]);
 
   if (status === "unavailable") {
-    const unreachable = !(failure instanceof ApiError) || failure.status === 0;
+    const unreachable = failure instanceof ApiError && failure.status === 0;
     return (
       <main className="login" id="main">
         <div className="card login-card">

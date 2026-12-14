@@ -86,3 +86,18 @@ it("lets the user discard an unverified session and sign in again", async () => 
   expect(client.getToken()).toBeNull();
   expect(fetchSpy).toHaveBeenCalledTimes(1);
 });
+
+it("returns to the requested page after signing in again", async () => {
+  let checks = 0;
+  start((url) => {
+    if (url.pathname.endsWith("/auth/login")) return jsonResponse({ token: "new-session", user: MEMBER });
+    if (url.pathname === "/api/v1/auth/me") return ++checks === 1 ? jsonResponse({}, 500) : jsonResponse(MEMBER);
+    return jsonResponse({ items: [], total: 0 });
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Sign in again" }));
+  await user.type(await screen.findByLabelText("Username"), "dev");
+  await user.type(screen.getByLabelText("Password"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("heading", { name: "Projects" })).toBeInTheDocument();
+});
