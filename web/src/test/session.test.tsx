@@ -68,3 +68,36 @@ it("does not restore the login response's user after a 401 from the membership c
   expect(client.getToken()).toBeNull();
   expect(screen.queryByRole("navigation")).not.toBeInTheDocument();
 });
+
+it.each([
+  ["503", () => jsonResponse({ detail: "Database unavailable" }, 503), "The server could not confirm your session. Database unavailable"],
+  ["network error", () => {
+    throw new TypeError("offline");
+  }, "The server could not be reached."],
+] as const)("explains a %s on the retry screen", async (_failure, handler, message) => {
+  start(handler);
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+});
+
+it("lets the user discard an unverified session and sign in again", async () => {
+  const { client, fetchSpy } = start(() => jsonResponse({}, 500));
+  await userEvent.click(await screen.findByRole("button", { name: "Sign in again" }));
+  expect(await screen.findByRole("heading", { name: "Sign in to CRAB" })).toBeInTheDocument();
+  expect(client.getToken()).toBeNull();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+});
+
+it("returns to the requested page after signing in again", async () => {
+  let checks = 0;
+  start((url) => {
+    if (url.pathname.endsWith("/auth/login")) return jsonResponse({ token: "new-session", user: MEMBER });
+    if (url.pathname === "/api/v1/auth/me") return ++checks === 1 ? jsonResponse({}, 500) : jsonResponse(MEMBER);
+    return jsonResponse({ items: [], total: 0 });
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Sign in again" }));
+  await user.type(await screen.findByLabelText("Username"), "dev");
+  await user.type(screen.getByLabelText("Password"), "test-password");
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  expect(await screen.findByRole("heading", { name: "Projects" })).toBeInTheDocument();
+});
