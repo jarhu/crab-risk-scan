@@ -1,7 +1,7 @@
 """Read untrusted scanner JSON. Only explicitly selected fields leave an adapter."""
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 from .cvss import base_score, score_severity
@@ -41,6 +41,7 @@ class ImportResult:
     targets: int | None = None
     frameworks: dict | None = None
     partial_reason: str | None = None
+    skipped_targets: int = 0
     unevaluated_manifests: list = field(default_factory=list)
 
 
@@ -156,12 +157,20 @@ def opengrep(doc, root):
     if skipped:
         from .engines import rule_pack_suffixes
         suffixes = rule_pack_suffixes()
+        # Paths may come from another platform. Count distinct targets without exporting
+        # producer-supplied paths, details or skip messages.
+        omitted = set()
         for row in skipped:
-            path = Path(mapping(row)["path"])
+            raw = mapping(row)["path"]
+            if not isinstance(raw, str) or not raw:
+                raise ValueError("invalid path")
+            path = PurePosixPath(raw.replace("\\", "/"))
             if path.suffix.lower() in suffixes or path.name in suffixes:
-                result.partial = True
-                result.partial_reason = "opengrep_skipped_target"
-                break
+                omitted.add(path)
+        if omitted:
+            result.skipped_targets = len(omitted)
+            result.partial = True
+            result.partial_reason = "opengrep_skipped_target"
     # Only export the known diagnostic from the bundled interfile rules. Producer
     # messages can contain arbitrary repository text, even in a saved report.
     for error in errors:

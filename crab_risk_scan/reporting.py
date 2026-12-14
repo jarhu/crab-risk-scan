@@ -9,7 +9,7 @@ from .jinja import MESSAGES as JINJA_CONTEXTS
 from .image_provenance import classify, merge_evidence
 from .evidence import (CATEGORIES, INVALID, LEVELS, SourceLines, array, assign_fingerprints,
                        credential_identity_summary, credential_key_id, error_reason, http_uri,
-                       load_json, fingerprint, mapping, relative_path, token)
+                       load_json, fingerprint, mapping, relative_path, reportable_manifest, token)
 from .policy import evaluate
 from .triage import link_inventory
 
@@ -207,8 +207,14 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
             continue
         if status == "failed" or path is None:
             entry["reason"] = identifier(meta.get("reason")) or "producer_failed"
-            errors.append({"input": index, "producer": name,
-                           "reason": "inventory_truncated" if entry["reason"] == "inventory_truncated" else "producer_failed"})
+            if name == "osv" and entry["reason"] == "lockfile_not_reported":
+                if meta.get("expected_manifests"):
+                    entry["unevaluated_manifests"] = meta["expected_manifests"]
+                # A replay has the failure reason but no inventory. Do not infer paths from a new checkout.
+                errors.extend(lockfile_errors(index, name, meta.get("expected_lockfiles", ()), entry["reason"]))
+            else:
+                errors.append({"input": index, "producer": name,
+                               "reason": "inventory_truncated" if entry["reason"] == "inventory_truncated" else "producer_failed"})
             if name == "checkov":
                 _checkov_coverage(entry, meta)
             continue
@@ -236,6 +242,8 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
             version = batch.version or version
             entry.update(producer_version=version, targets=meta.get("targets", batch.targets),
                          status=status if status in {"complete", "partial"} else "imported")
+            if batch.skipped_targets:
+                entry["skipped_targets"] = batch.skipped_targets
             if batch.unevaluated_manifests:
                 entry["unevaluated_manifests"] = batch.unevaluated_manifests
             if batch.partial or status == "partial":
@@ -244,13 +252,11 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
                         status == "partial" and name in {"trivy", "osv"} and reason == "lockfile_not_reported"):
                     reason = batch.partial_reason or "producer_partial"
                 entry.update(status="partial", reason=reason)
+                # Persist the coverage outcome without copying paths or skip messages into the manifest.
+                if (missing or batch.skipped_targets) and meta.get("raw_files"):
+                    meta.update(status="partial", reason=reason)
                 if missing:
-                    # --keep-raw serializes this engine metadata after collection. Manifest v1
-                    # carries the coverage outcome without storing the checkout inventory.
-                    if meta.get("raw_files"):
-                        meta.update(status="partial", reason=reason)
-                    errors.extend({"input": index, "producer": name, "path": path, "reason": reason}
-                                  for path in missing)
+                    errors.extend(lockfile_errors(index, name, missing, reason))
                 else:
                     errors.append({"input": index, "producer": name, "reason": reason})
             for hit in batch.findings:
@@ -347,8 +353,14 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
     return report
 
 
+def lockfile_errors(index, producer, paths, reason):
+    error = {"input": index, "producer": producer, "reason": reason}
+    # Keep the error even if the checkout name cannot be represented in a saved report.
+    for path in paths or (None,):
+        yield dict(error, path=path) if path and reportable_manifest(path) else error
+
+
 def missing_lockfiles(name, doc, root, expected):
-    from .evidence import relative_path
     if name == "trivy":
         paths = (item["Target"] for item in doc.get("Results", []))
     else:

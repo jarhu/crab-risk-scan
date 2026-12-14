@@ -100,11 +100,26 @@ class ReportTests(unittest.TestCase):
                 adapters.psscriptanalyzer({"targets": invalid, "results": []}, None)
 
     def test_opengrep_skipped_target_is_partial(self):
-        doc = {"version": "2.0.0", "results": [], "errors": [], "paths": {"skipped": [
-            {"path": "app.min.js", "reason": "SYNTHETIC_CANARY"}]}}
+        doc = {"version": "2.0.0", "results": [], "errors": [], "paths": {"scanned": ["main.js"], "skipped": [
+            {"path": "src/app.min.js", "reason": "always_skipped"},
+            {"path": r"src\app.min.js", "reason": "SYNTHETIC_CANARY"},
+            {"path": "SYNTHETIC_CANARY.js", "reason": "exceeded_size_limit"},
+            {"path": "unrelated.txt", "details": "SYNTHETIC_CANARY"}]}}
         with tempfile.TemporaryDirectory() as tmp:
             result = self.scan(2, tmp, "--opengrep", save(tmp, "input.json", doc))
-            self.assertEqual(result["imports"][0]["reason"], "opengrep_skipped_target")
+            entry, = result["imports"]
+            self.assertEqual((entry["status"], entry["reason"]), ("partial", "opengrep_skipped_target"))
+            self.assertEqual((entry["targets"], entry["skipped_targets"]), (1, 2))
+            self.assertIn("Skipped targets (input 1): 2", runner.summary_lines(result, exit_code=2))
+            saved = save(tmp, "saved.json", result)
+            self.assertEqual(cli("gate", saved, "--fail-on", "none").returncode, 2)
+            rendered = cli("report", saved, "--format", "markdown")
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            self.assertIn("skipped targets: 2", rendered.stdout)
+            self.assertNotIn("SYNTHETIC_CANARY", rendered.stdout + rendered.stderr)
+            doc["paths"]["skipped"] = [{"path": "unrelated.txt"}]
+            result = self.scan(0, tmp, "--opengrep", save(tmp, "input.json", doc))
+            self.assertNotIn("skipped_targets", result["imports"][0])
 
     def test_opengrep_depth_warning_is_safe_and_preserves_partial_status(self):
         doc = {"version": "2.0.0", "results": [], "errors": []}

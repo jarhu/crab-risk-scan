@@ -305,12 +305,15 @@ def coverage(report):
             by_input[ordinal] = by_input.get(ordinal, 0) + 1
     rows = []
     for entry in report["imports"]:
+        reason = entry.get("reason") or ""
+        if entry.get("skipped_targets"):
+            reason = f"{reason} (skipped targets: {entry['skipped_targets']})"
         rows.append({
             "input": entry["input"],
             "producer": entry["producer"],
             "origin": entry["origin"],
             "status": entry["status"],
-            "reason": entry.get("reason") or "",
+            "reason": reason,
             "version": entry.get("producer_version") or "",
             "rule_pack": entry.get("rule_pack") or "",
             "targets": entry.get("targets"),
