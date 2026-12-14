@@ -12,7 +12,7 @@ from unittest import mock
 
 import jsonschema
 
-from crab_risk_scan import adapters, evidence
+from crab_risk_scan import adapters, evidence, runner
 from crab_risk_scan.reporting import clean_repository, collect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -100,11 +100,26 @@ class ReportTests(unittest.TestCase):
                 adapters.psscriptanalyzer({"targets": invalid, "results": []}, None)
 
     def test_opengrep_skipped_target_is_partial(self):
-        doc = {"version": "2.0.0", "results": [], "errors": [], "paths": {"skipped": [
-            {"path": "app.min.js", "reason": "SYNTHETIC_CANARY"}]}}
+        doc = {"version": "2.0.0", "results": [], "errors": [], "paths": {"scanned": ["main.js"], "skipped": [
+            {"path": "src/app.min.js", "reason": "always_skipped"},
+            {"path": r"src\app.min.js", "reason": "SYNTHETIC_CANARY"},
+            {"path": "SYNTHETIC_CANARY.js", "reason": "exceeded_size_limit"},
+            {"path": "unrelated.txt", "details": "SYNTHETIC_CANARY"}]}}
         with tempfile.TemporaryDirectory() as tmp:
             result = self.scan(2, tmp, "--opengrep", save(tmp, "input.json", doc))
-            self.assertEqual(result["imports"][0]["reason"], "opengrep_skipped_target")
+            entry, = result["imports"]
+            self.assertEqual((entry["status"], entry["reason"]), ("partial", "opengrep_skipped_target"))
+            self.assertEqual((entry["targets"], entry["skipped_targets"]), (1, 2))
+            self.assertIn("Skipped targets (input 1): 2", runner.summary_lines(result, exit_code=2))
+            saved = save(tmp, "saved.json", result)
+            self.assertEqual(cli("gate", saved, "--fail-on", "none").returncode, 2)
+            rendered = cli("report", saved, "--format", "markdown")
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            self.assertIn("skipped targets: 2", rendered.stdout)
+            self.assertNotIn("SYNTHETIC_CANARY", rendered.stdout + rendered.stderr)
+            doc["paths"]["skipped"] = [{"path": "unrelated.txt"}]
+            result = self.scan(0, tmp, "--opengrep", save(tmp, "input.json", doc))
+            self.assertNotIn("skipped_targets", result["imports"][0])
 
     def test_opengrep_depth_warning_is_safe_and_preserves_partial_status(self):
         doc = {"version": "2.0.0", "results": [], "errors": []}
@@ -137,9 +152,50 @@ class ReportTests(unittest.TestCase):
                         self.assertEqual(result["errors"], [])
                         self.assertEqual(len(result["findings"]), code)
 
+    def test_osv_cvss_fallback_drives_gate_per_advisory(self):
+        vector = "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N"
+        score = {"type": "CVSS_V3", "score": vector}
+        doc = osv_doc("package-lock.json", [
+            {"id": "TEST-1", "severity": [score]},
+            {"id": "TEST-2", "severity": [score], "database_specific": {"severity": "LOW"}},
+            {"id": "TEST-3", "severity": [{"type": "CVSS_V3", "score": vector + "/SYNTHETIC_CANARY"}]},
+            {"id": "MAL-001", "severity": [score]},
+        ])
+        doc["results"][0]["packages"][0]["groups"] = [{"max_severity": "9.8"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self.scan(1, tmp, "--osv", save(tmp, "input.json", doc), "--fail-on", "medium")
+            hits = {f["rule"]: f for f in result["findings"]}
+            self.assertEqual(hits["TEST-1"]["cvss"], {"score": 6.5, "vector": vector, "source": "osv"})
+            self.assertEqual(hits["TEST-1"]["original_severity"], "unknown")
+            self.assertEqual({key: hit["severity"] for key, hit in hits.items()},
+                             {"TEST-1": "medium", "TEST-2": "low", "TEST-3": "unknown", "MAL-001": "critical"})
+            self.assertNotIn("cvss", hits["TEST-3"])
+            self.assertIn("Unscored findings below the severity cutoff: 1", runner.summary_lines(result, exit_code=1))
+            gate = cli("gate", save(tmp, "saved.json", result), "--fail-on", "medium")
+            self.assertEqual(gate.returncode, 1, gate.stderr)
+            policy = json.loads(gate.stdout)
+            self.assertEqual(policy["unknown_below_threshold"], 1)
+            self.assertEqual(policy["violations"][0]["count"], 2)
+
+    def test_osv_cvss_validates_vectors_and_preserves_identity(self):
+        def hit(*vectors):
+            advisory = {"id": "TEST-1", "severity": [{"type": "CVSS_V3", "score": v} for v in vectors]}
+            return adapters.osv(osv_doc("Cargo.lock", [advisory]), None).findings[0]
+
+        base = "CVSS:3.0/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"
+        zero = "CVSS:3.1/AV:P/AC:H/PR:H/UI:R/S:U/C:N/I:N/A:N"
+        self.assertEqual(hit(zero)["severity"], "info")
+        self.assertEqual(hit(zero, base + "/E:P", zero)["cvss"]["score"], 9.9)
+        self.assertEqual(hit(base)["fingerprint"], hit()["fingerprint"])
+        for bad in (None, {}, 7.5, "7.5", base[9:], base[:-4], base + "/AV:N", base + "/E:B",
+                    base.replace("3.0", "4.0"), base.replace("AC:L", "AC:X"), base + "/X:" + "A" * 256):
+            with self.subTest(bad=bad):
+                self.assertEqual(hit(bad)["severity"], "unknown")
+
     def test_osv_unversioned_source_is_visible(self):
         doc = osv_doc("requirements.txt", [], version="")
         with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "requirements-dev.txt").touch()  # A saved report can cover just a subset.
             result = self.scan(0, tmp, "--osv", save(tmp, "input.json", doc))
             self.assertEqual(result["imports"][0]["unevaluated_manifests"], ["requirements.txt"])
 

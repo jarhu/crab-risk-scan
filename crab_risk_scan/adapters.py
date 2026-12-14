@@ -1,9 +1,10 @@
 """Read untrusted scanner JSON. Only explicitly selected fields leave an adapter."""
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
+from .cvss import base_score, score_severity
 from .evidence import (CATEGORIES, LEVELS, array, cwe_id, cwe_list, fingerprint, flow_path, http_uri, mapping,
                        number, package_url, positive_integer, relative_path, token)
 
@@ -40,6 +41,7 @@ class ImportResult:
     targets: int | None = None
     frameworks: dict | None = None
     partial_reason: str | None = None
+    skipped_targets: int = 0
     unevaluated_manifests: list = field(default_factory=list)
 
 
@@ -155,12 +157,20 @@ def opengrep(doc, root):
     if skipped:
         from .engines import rule_pack_suffixes
         suffixes = rule_pack_suffixes()
+        # Paths may come from another platform. Count distinct targets without exporting
+        # producer-supplied paths, details or skip messages.
+        omitted = set()
         for row in skipped:
-            path = Path(mapping(row)["path"])
+            raw = mapping(row)["path"]
+            if not isinstance(raw, str) or not raw:
+                raise ValueError("invalid path")
+            path = PurePosixPath(raw.replace("\\", "/"))
             if path.suffix.lower() in suffixes or path.name in suffixes:
-                result.partial = True
-                result.partial_reason = "opengrep_skipped_target"
-                break
+                omitted.add(path)
+        if omitted:
+            result.skipped_targets = len(omitted)
+            result.partial = True
+            result.partial_reason = "opengrep_skipped_target"
     # Only export the known diagnostic from the bundled interfile rules. Producer
     # messages can contain arbitrary repository text, even in a saved report.
     for error in errors:
@@ -619,13 +629,29 @@ def osv_fixed(advisory, pkg):
     return fixed_version(value)
 
 
-def osv(doc, root):
+def osv_cvss(advisory):
+    # OSV group scores can cover multiple advisories. Only use this advisory's own evidence.
+    rows = advisory.get("severity")
+    if not isinstance(rows, list):
+        return None
+    best = None
+    for row in rows:
+        if not isinstance(row, dict) or row.get("type") != "CVSS_V3":
+            continue
+        vector = row.get("score")
+        score = base_score(vector)
+        if score is not None and (best is None or score > best["score"]):
+            best = {"score": score, "vector": vector, "source": "osv"}
+    return best
+
+
+def osv(doc, root, *, expected_manifests=()):
     groups = array(doc["results"])
     if groups and not any(group["source"]["type"] == "lockfile" for group in groups):
         raise ValueError("expected OSV lockfile")
     result = ImportResult()
     paths = set()
-    manifests = set()
+    manifests = set(expected_manifests)
     for group in groups:
         kind = group["source"]["type"]
         # --all-packages can also emit clean SBOMs and other sources alongside lockfiles.
@@ -651,6 +677,9 @@ def osv(doc, root):
                 hit["aliases"] = sorted({token(a) for a in array(advisory.get("aliases") or [])})
                 if hit["rule"].startswith("MAL-"):
                     hit.update(risk_type="malicious", severity="critical", message=MALICIOUS_MESSAGE)
+                elif hit["severity"] == "unknown" and (cvss := osv_cvss(advisory)):
+                    hit["cvss"] = cvss
+                    hit["severity"] = score_severity(cvss["score"]) if cvss["score"] else "info"
                 cwes = cwe_list(array(specific.get("cwe_ids") or []))
                 if cwes:
                     hit["cwe"] = cwes

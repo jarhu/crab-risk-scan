@@ -152,6 +152,15 @@ def relative_path(value, root=None):
     return path.as_posix()
 
 
+def reportable_manifest(path):
+    """Only copy canonical, UTF-8 repository paths into the bounded report fields."""
+    try:
+        path.encode("utf-8")
+        return len(path) <= 4096 and relative_path(path) == path
+    except ValueError:
+        return False
+
+
 def flow_path(value, root=None):
     """Normalize native paths; saved evidence (no root) must already be canonical."""
     path = relative_path(value, root)

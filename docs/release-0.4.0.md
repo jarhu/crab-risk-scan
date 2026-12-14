@@ -1,6 +1,6 @@
 # v0.4.0 release preparation and acceptance ledger
 
-**Candidate pending qualification and publication.** This refresh of [#252](https://github.com/jarhu/crab-risk-scan/pull/252) includes [main at 0ae3872](https://github.com/jarhu/crab-risk-scan/commit/0ae3872f04b4b919e73d95eb6b0bde305269d006). [Compare with the previous source tag, v0.3.2](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...0ae3872f04b4b919e73d95eb6b0bde305269d006). Recheck the final candidate SHA before approving a tag.
+**Candidate pending qualification and publication.** This refresh of [#252](https://github.com/jarhu/crab-risk-scan/pull/252) includes [main at 8debaf7](https://github.com/jarhu/crab-risk-scan/commit/8debaf7a64623ad5c027c71dc96680d5421798a8). [Compare with the previous source tag, v0.3.2](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...8debaf7a64623ad5c027c71dc96680d5421798a8). Recheck the final candidate SHA before approving a tag.
 
 ## Release decision and milestones
 
@@ -29,16 +29,16 @@ The [qualification record](https://github.com/jarhu/crab-risk-scan/issues/253) t
 
 ## Qualification work
 
-[Rehearsal 49036016549](https://github.com/jarhu/crab-risk-scan/actions/runs/49036016549) covered the earlier candidate. The following changes are in the refreshed source. Repeat the checks against the final SHA. Record any unresolved risk, evidence, owner and mitigation in #253 before accepting it.
+[Rehearsal 49380957741](https://github.com/jarhu/crab-risk-scan/actions/runs/49380957741) passed for #301 before this refresh. The following changes are in the refreshed source. Repeat the checks against the final SHA. Record any unresolved risk, evidence, owner and mitigation in #253 before accepting it.
 
 | Area | Included changes | Check before approval |
 | --- | --- | --- |
 | Access and isolation | #111 (PR #263), #125–#127 (PR #256), #197 and #198 (PR #270) | Check login limits, engine isolation and loopback handling in both CI and worker clients. Retest engine trust and version policy. |
-| Comparisons and gates | #195 (PR #282), #110 (PRs #271 and #285), #150 (PR #281) | Verify credential key continuity and invalid saved report rejection. An explicit severity cutoff excludes unknown severity and records `unknown_below_threshold`. |
+| Comparisons and gates | #195 (PR #282), #110 (PRs #271 and #285), #150 (PRs #281 and #302) | Verify credential key continuity and invalid saved report rejection. An explicit severity cutoff excludes unknown severity and records `unknown_below_threshold`. |
 | Scan coverage | #137, #235, #236 (PR #255), #130, #148, #151 (PR #262), #108 (PR #258) | Check ignored and development dependencies and Dockerfiles with no explicit final USER. An inherited user can remain unknown. |
-| Missing inputs | #131 (PR #275), #134 (PR #274), #152 (PR #280), #142 (PR #279) | Check missing lockfiles, skipped in-scope files and Python source encodings. Inspect OSV `unevaluated_manifests` separately because the field alone does not change the exit status. |
+| Missing inputs | #131 (PR #275), #134 (PR #274), #152 (PRs #280 and #302), #142 (PR #279) | Check OSV exit 128 with a missing lockfile, Opengrep skip counts, raw replay and Python source encodings. Inspect OSV `unevaluated_manifests` separately because the field alone does not change the exit status. |
 | Server evidence | #138 (PR #276), #139 (PR #277), #140 (PR #278) | Check path revision and branch, archived scan time with current triage, worker cache and job summaries. |
-| CI adoption | #120 (PR #273), #121 (PR #272), #122 and #260 | Exercise cold caches and separate protected GitLab caches. Verify [versioned defaults](ci.md#verifying-a-release) against the public tag, files and images after publication. |
+| CI adoption | #120 (PRs #273 and #303), #121 (PRs #272 and #304), #122 (PR #305) and #260 | Exercise cold caches and separate protected GitLab caches. Verify [versioned defaults](ci.md#verifying-a-release) against the public tag, files and images after publication. |
 | Test environment | #200 (commit cfa2437) | Retain non-root test coverage. Record skips and required platform checks. |
 | Remote analysis | [Experimental ChatGPT plan support](analysis-providers.md#chatgpt-plan-sign-in-with-chatgpt) | Review consent, network isolation, credential storage, JWT verification and original finding preservation. Keep live usage experimental pending real account checks including scope, model discovery, synthetic inference, renewal, quota denial and sign-out. No automatic metered fallback. |
 

@@ -31,7 +31,7 @@ Notes:
 
 | Step | Network | Sends | Credential source |
 |---|---|---|---|
-| Image pull, by the first `docker run` | The runner's | Pulls `image:image-tag` from its registry (default `ghcr.io/jarhu/crab-risk-scan`) | The runner's Docker credentials |
+| Image pull, by `docker create` when the cache is empty, otherwise by the first `docker run` | The runner's | Pulls `image:image-tag` from its registry (default `ghcr.io/jarhu/crab-risk-scan`) | The runner's Docker credentials |
 | Database update container, with `update-db: 'true'` | The runner's; it runs before `--network none` is added | As `db update` above | None. It gets the cache, the read-only workspace and the `GITHUB_*` variables, but not `CRAB_TOKEN` or `CRAB_CREDENTIAL_KEY`. |
 | Scan container | `--network none` without `server-url`. The runner's network with it. | Nothing, or the connected upload above | `CRAB_TOKEN` from `token`, only with `server-url`. `CRAB_CREDENTIAL_KEY` from `credential-key` is passed by name and never sent. The verified revision supports `credential-key`. The `v0.3.2` action lacks this input. |
 | SARIF upload, with `upload-sarif: 'true'` (default) | GitHub | `report.sarif` to code scanning | The workflow token, which needs `security-events: write` |
@@ -206,7 +206,7 @@ These inputs decide what the job publishes and whether the scan has a network:
 | `artifact-name` | `crab-results` | Empty: no workflow artifact |
 | `annotations` | `50` | `0`: no annotations |
 | `server-url` | `""` | Not set: the scan container runs with `--network none` |
-| `update-db` | `false` | Not set: the cache must already hold the databases |
+| `update-db` | `false` | Not set: an empty cache gets the image's prefetched databases, and nothing refreshes them |
 
 The job summary, the action's outputs and the job log are still written. Restore a trusted database cache, or set `update-db: 'true'` to refresh it in a separate container with network access before the isolated scan. Without the databases, an applicable dependency engine makes the scan incomplete. To replace the build step, [verify the published image](guides/code-owners.md#use-a-published-image-instead) and use the matching action revision.
 

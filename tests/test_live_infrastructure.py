@@ -94,12 +94,29 @@ class InfrastructureTests(unittest.TestCase):
             self.assertEqual({f["path"] for f in hits if f["producer"] == "gitleaks"}, {"demo.env"})
 
     @unittest.skipUnless(os.getenv("CRAB_CACHE_DIR"), "requires databases prepared with `db update`")
+    def test_unparseable_uv_lock_is_named_even_without_an_osv_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            (target / "tools").mkdir()
+            (target / "tools/uv.lock").write_text("version = 1\n[[package\nname = broken\n")
+            run = cli("scan", target, "--engines", "trivy,osv-scanner", "--fail-on", "none")
+            self.assertEqual(run.returncode, 2, run.stderr)
+            errors = json.loads(run.stdout)["errors"]
+            self.assertEqual([(e["producer"], e.get("path"), e["reason"]) for e in errors],
+                             [(name, "tools/uv.lock", "lockfile_not_reported") for name in ("trivy", "osv")])
+
+    @unittest.skipUnless(os.getenv("CRAB_CACHE_DIR"), "requires databases prepared with `db update`")
     def test_offline_dependency_engines(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "src"
             target.mkdir()
             (target / "requirements.txt").write_text("requests==2.19.0\n")
+            (target / "tools").mkdir()
+            (target / "tools/requirements-dev.txt").write_text("crab-synthetic-unpinned\n")
             report = engine_run(self, target, "trivy,osv-scanner", 1)
+            osv = next(row for row in report["imports"] if row["producer"] == "osv")
+            self.assertEqual(osv["targets"], 1)
+            self.assertEqual(osv["unevaluated_manifests"], ["tools/requirements-dev.txt"])
             producers = {f["producer"] for f in report["findings"]}
             self.assertEqual(producers, {"trivy", "osv"})
             self.assertTrue(all(f["package"]["name"] == "requests" for f in report["findings"]))

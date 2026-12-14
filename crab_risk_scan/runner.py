@@ -409,6 +409,8 @@ def summary_lines(report, *, exit_code, output_dir=None, upload=None, engine_pol
                  f"({policy.get('actionable', 0)} actionable, {policy.get('suppressed', 0)} suppressed)"
                  + (f"; violations: {violations}" if violations else ""))
     lines.append("Unsuppressed findings: " + ", ".join(f"{level} {counts[level]}" for level in LEVELS))
+    if policy.get("unknown_below_threshold"):
+        lines.append(f"Unscored findings below the severity cutoff: {policy['unknown_below_threshold']}")
     lines += ownership_lines(report)
     if credential := credential_identity_line(report):
         lines.append(credential)
@@ -423,6 +425,11 @@ def summary_lines(report, *, exit_code, output_dir=None, upload=None, engine_pol
     for item in imports:
         if item.get("targets") is not None:
             lines.append(f"Targets (input {plain(item['input'])}): {plain(item['producer'])} {plain(item['targets'])}")
+        if item.get("skipped_targets"):
+            lines.append(f"Skipped targets (input {plain(item['input'])}): {item['skipped_targets']}")
+        if item.get("unevaluated_manifests"):
+            lines.append(f"Manifests without evaluated packages (input {plain(item['input'])}): "
+                         f"{len(item['unevaluated_manifests'])}")
     if engine_policy is not None and engine_policy.active:
         lines.append(f"Engine policy: {engine_policy.mode}")
     for name, scope in [*report.get("container_coverage", {}).items(), *report.get("parser_coverage", {}).items()]:

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from crab_risk_scan import engines, pipeline, rawreports, reporting
+from crab_risk_scan import engines, pipeline, rawreports, reporting, runner
 from crab_risk_scan.pipeline import ScanOptions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -268,6 +268,75 @@ class KeepTests(Folder):
         self.assertEqual([f["fingerprint"] for f in replay.report["findings"]],
                          [f["fingerprint"] for f in result.report["findings"]])
         self.assertEqual(replay.report["imports"][0]["origin"], "manifest")
+
+    def run_osv(self, body):
+        db = engines.osv_database_dir(self.cache) / "PyPI/all.zip"
+        db.parent.mkdir(parents=True)
+        db.touch()
+        tool = fake_engine(self.base / "bin/osv-scanner", body, version="2.7.1")
+        return pipeline.execute(self.options(engines="osv-scanner", engine_paths={"osv-scanner": tool}))
+
+    def test_osv_reconciles_omitted_and_unversioned_requirements(self):
+        (self.target / "sub").mkdir()
+        for path in ("requirements.txt", "requirements-dev.txt", "sub/requirements.txt"):
+            (self.target / path).touch()
+        (self.target / "requirements-link.txt").symlink_to(self.target / "requirements.txt")
+        packages = [{"package": {"name": "demo", "version": "1.0", "ecosystem": "PyPI"}}]
+        doc = {"results": [
+            {"source": {"type": "lockfile", "path": str(self.target / "requirements.txt")}, "packages": packages},
+            {"source": {"type": "lockfile", "path": "requirements-dev.txt"}, "packages": []},
+        ]}
+        result = self.run_osv("out = sys.argv[sys.argv.index('--output-file') + 1]\n"
+                              f"open(out, 'w').write(json.dumps({doc!r}))\n")
+        self.assertEqual(result.exit_code, 0)
+        entry, = result.report["imports"]
+        self.assertEqual((entry["status"], entry["targets"]), ("complete", 1))
+        self.assertEqual(entry["unevaluated_manifests"], ["requirements-dev.txt", "sub/requirements.txt"])
+        self.assertIn("Manifests without evaluated packages (input 1): 2",
+                      runner.summary_lines(result.report, exit_code=0))
+        self.assertNotIn("sub/requirements.txt", (self.raw / "run-manifest.json").read_text())
+
+    def test_osv_no_packages_lists_omissions_without_failing(self):
+        (self.target / "requirements.txt").touch()
+        result = self.run_osv("sys.exit(128)\n")
+        self.assertEqual(result.exit_code, 0)
+        entry, = result.report["imports"]
+        self.assertEqual((entry["status"], entry["reason"]), ("skipped", "no_packages"))
+        self.assertEqual(entry["unevaluated_manifests"], ["requirements.txt"])
+
+    def test_no_packages_names_missing_lockfiles_and_preserves_reason_on_replay(self):
+        (self.target / "tools").mkdir()
+        for filename in ("tools/uv.lock", "uv.lock", "requirements.txt"):
+            (self.target / filename).touch()
+        live = self.run_osv("sys.exit(128)\n")
+        self.assertEqual(live.exit_code, 2)
+        self.assertEqual(live.report["imports"][0]["unevaluated_manifests"],
+                         ["requirements.txt", "tools/uv.lock", "uv.lock"])
+        self.assertEqual(live.report["errors"], [
+            {"input": 1, "producer": "osv", "reason": "lockfile_not_reported", "path": path}
+            for path in ("tools/uv.lock", "uv.lock")])
+        manifest = self.raw / "run-manifest.json"
+        self.assertNotIn("uv.lock", manifest.read_text())
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=manifest))
+        self.assertEqual(replay.exit_code, 2)
+        self.assertEqual(replay.report["errors"],
+                         [{"input": 1, "producer": "osv", "reason": "lockfile_not_reported"}])
+
+    def test_opengrep_skip_count_survives_manifest_replay(self):
+        doc = {"version": "2.0.0", "results": [], "errors": [],
+               "paths": {"skipped": [{"path": "SYNTHETIC_CANARY.js", "details": CANARY}]}}
+        body = ("out = sys.argv[sys.argv.index('--output') + 1]\n"
+                f"open(out, 'w').write(json.dumps({doc!r}))\n")
+        tool = fake_engine(self.base / "bin/opengrep", body, version="2.0.0")
+        live = pipeline.execute(self.options(engines="opengrep", engine_paths={"opengrep": tool}))
+        manifest = self.raw / "run-manifest.json"
+        self.assertEqual(json.loads(manifest.read_text())["reports"][0]["status"], "partial")
+        self.assertNotIn(CANARY, manifest.read_text())
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=manifest))
+        for result in (live, replay):
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual(result.report["imports"][0]["skipped_targets"], 1)
+            self.assertNotIn(CANARY, json.dumps(result.report))
 
     def test_missing_lockfile_stays_partial_on_manifest_replay(self):
         (self.target / "uv.lock").touch()
