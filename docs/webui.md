@@ -66,7 +66,8 @@ Hidden controls only make the interface simpler. The server enforces every permi
 | Untrusted text | Every API string is rendered as a React text node. The source contains no `dangerouslySetInnerHTML`. |
 | Links | Links built from data, such as repository URLs and `help_uri`, are rendered only for `http:` and `https:` URLs. Other values are shown as plain text. External links use `rel="noopener noreferrer nofollow"`. |
 | Download names | File names from `Content-Disposition` are reduced to `[A-Za-z0-9._-]` without path components. |
-| Post-login redirect | Only same-origin application paths are accepted as `next`. |
+| Post-login redirect | Only same-origin application paths are accepted as `next`. A value with control characters, spaces or a backslash, one whose path would resolve to another host after the URL parser removes dot segments, or one that points at `/login` opens the dashboard instead. |
+| Render errors | An error while rendering shows a "Something went wrong" page with a link to the dashboard instead of a blank page. |
 
 ## Development
 

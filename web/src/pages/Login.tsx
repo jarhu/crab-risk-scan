@@ -2,12 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
 import { useAuth } from "../auth/AuthContext";
 import { ErrorMessage, Loading } from "../components/ui";
-
-/** Accept only same-origin application paths as a post-login destination. */
-function nextPath(value: string | null): string {
-  if (!value || !value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\") || value.startsWith("/login")) return "/";
-  return value;
-}
+import { safeNextPath } from "../lib/safe";
 
 export default function Login() {
   const { status, login } = useAuth();
@@ -17,7 +12,7 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const destination = nextPath(params.get("next"));
+  const destination = safeNextPath(params.get("next"));
 
   if (status === "loading") return <Loading label="Checking session" />;
   if (status === "authenticated") return <Navigate to={destination} replace />;
