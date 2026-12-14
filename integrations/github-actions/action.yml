@@ -1,6 +1,6 @@
-# Offline Trivy and OSV scans need a trusted database cache outside the checkout.
-# On a cold runner, set update-db: true on a connected run.
-# The mounted cache starts empty even with a prefetched image. Missing databases cause exit 2.
+# Offline Trivy and OSV scans need databases in a trusted cache outside the checkout. An empty cache-dir is seeded
+# from the scanner image's prefetched databases (docker cp, no database download). Otherwise, or for CRAN, ConanCenter, Hackage or SwiftURL
+# lockfiles, set update-db: true on a connected run or restore a trusted cache. A failed update is a warning; a missing database exits 2.
 name: CRAB risk scan
 description: Scan the checkout with the CRAB scanner image, publish SARIF and enforce the CRAB policy.
 author: CRAB
@@ -40,10 +40,10 @@ inputs:
     description: Results folder. Defaults to crab-results in the runner temporary directory.
     default: ""
   cache-dir:
-    description: Directory with offline Trivy and OSV databases, outside the workspace (CRAB refuses a cache inside the scanned tree). Relative paths resolve against the runner temporary directory. Defaults to crab-cache there; the image's own cache is not used because the container runs under the runner's uid. Restore it with actions/cache.
+    description: Directory with offline Trivy and OSV databases, outside the workspace (CRAB refuses a cache inside the scanned tree). Relative paths resolve against the runner temporary directory. Defaults to crab-cache there; when it is empty, the step copies the scanner image's prefetched databases into it with docker cp, because the container runs under the runner's uid and cannot read all of the image's own cache. Restore it with actions/cache.
     default: ""
   update-db:
-    description: Run `crab-risk-scan db update` into cache-dir before the scan (true or false). This step uses the network.
+    description: Run `crab-risk-scan db update` into cache-dir before the scan (true or false). This step uses the network. A failed update prints a warning and the scan still runs with the cached databases.
     default: "false"
   upload-sarif:
     description: Upload report.sarif to GitHub code scanning (needs security-events write permission).
@@ -216,9 +216,25 @@ runs:
           docker_args+=(-v "$policy:/etc/crab-risk-scan/network-policy.json:ro")
         fi
 
+        # A job-local cache starts empty. Copy the scanner image's prefetched databases into it with docker cp: no
+        # container process runs, nothing comes from the workspace, and the copy belongs to the runner user, who
+        # cannot read the image's uid-10001 OSV archives from inside a container.
+        if [ -z "$(ls -A -- "$cache")" ]; then
+          if seed="$(docker create "$image")"; then
+            docker cp "$seed:/opt/crab/cache/." "$cache/" || echo "::warning title=Database seed failed::could not copy the scanner image's databases"
+            docker rm "$seed" > /dev/null || true
+          fi
+          if [ -n "$(ls -A -- "$cache")" ]; then
+            echo "Seeded the empty database cache from the scanner image."
+          elif [ "$INPUT_UPDATE_DB" != "true" ]; then
+            echo "::warning title=No vulnerability databases::cache-dir is empty and the image has no prefetched databases. With a lockfile, Trivy and OSV-Scanner fail (database_missing, exit 2). Set update-db: true on a connected run or restore a trusted cache."
+          fi
+        fi
+
         scan_args=(ci "$INPUT_PATH" --engines "$INPUT_ENGINES" --annotations "$INPUT_ANNOTATIONS" --cache-dir "$cache")
         if [ "$INPUT_UPDATE_DB" = "true" ]; then
-          docker run "${docker_args[@]}" "$image" db update --cache-dir "$cache" "$INPUT_PATH"
+          docker run "${docker_args[@]}" "$image" db update --cache-dir "$cache" "$INPUT_PATH" ||
+            echo "::warning title=Database update failed::db update exited $?. Scanning with the cached databases; a missing database makes the scan incomplete (exit 2)."
         fi
         [ -n "$INPUT_FAIL_ON" ] && scan_args+=(--fail-on "$INPUT_FAIL_ON")
         [ -n "$INPUT_POLICY" ] && scan_args+=(--policy "$INPUT_POLICY")

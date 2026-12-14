@@ -1,6 +1,6 @@
-// Offline Trivy and OSV scans need a trusted database cache outside the checkout.
-// On a cold runner, populate CRAB_CACHE_DIR before this job on a connected run.
-// The mounted cache starts empty even with a prefetched image. Missing databases cause exit 2.
+// Offline Trivy and OSV scans need databases in a trusted cache outside the checkout. An empty cache is seeded from the
+// scanner image's prefetched databases (docker cp, no database download). Otherwise, or for CRAN, ConanCenter, Hackage or SwiftURL lockfiles,
+// set CRAB_UPDATE_DB to true on a connected agent or populate CRAB_CACHE_DIR. A failed update is a warning; a missing database exits 2.
 // CRAB scan and gate for Jenkins.
 //
 // Requires the Docker Pipeline plugin and a Linux agent with Docker. The Warnings Next Generation
@@ -24,6 +24,10 @@ def crabContainerArgs() {
     return '--entrypoint= -e HOME=/tmp' + (env.CRAB_SERVER_URL ? '' : ' --network none')
 }
 
+def crabCacheDir() {
+    return env.CRAB_CACHE_DIR ?: "${env.WORKSPACE_TMP}/crab-cache"
+}
+
 pipeline {
     agent any
 
@@ -40,9 +44,11 @@ pipeline {
         CRAB_EXCEPTIONS = ''
         CRAB_FAIL_ON = ''
         CRAB_SBOM = 'false'
-        // Empty uses WORKSPACE_TMP/crab-cache. The container runs as the agent's uid, which cannot
-        // write the image's cache (owned by uid 10001), so the job always brings its own cache.
+        // Empty uses WORKSPACE_TMP/crab-cache. The container runs as the agent's uid, which cannot read all of the
+        // image's cache (owned by uid 10001), so the CRAB databases stage copies the image's databases into an empty cache.
         CRAB_CACHE_DIR = ''
+        // true runs `db update` with network access before the scan.
+        CRAB_UPDATE_DB = 'false'
         CRAB_SERVER_URL = ''
         CRAB_PROJECT = ''
         CRAB_TOKEN_CREDENTIAL = 'crab-token'
@@ -51,6 +57,42 @@ pipeline {
     }
 
     stages {
+        stage('CRAB databases') {
+            steps {
+                script {
+                    def cacheDir = crabCacheDir()
+                    // Seed an empty cache on the agent from the image's databases: no container process, no database download.
+                    withEnv(["CRAB_CACHE_PATH=${cacheDir}"]) {
+                        sh(script: '''
+                            set -e
+                            mkdir -p -- "$CRAB_CACHE_PATH"
+                            if [ -z "$(ls -A -- "$CRAB_CACHE_PATH")" ]; then
+                              if seed=$(docker create "$CRAB_IMAGE"); then
+                                docker cp "$seed:/opt/crab/cache/." "$CRAB_CACHE_PATH/" || echo "WARNING: could not copy the scanner image's databases."
+                                docker rm "$seed" > /dev/null || true
+                              fi
+                              if [ -n "$(ls -A -- "$CRAB_CACHE_PATH")" ]; then
+                                echo "Seeded the empty database cache from the scanner image."
+                              elif [ "$CRAB_UPDATE_DB" != true ]; then
+                                echo "WARNING: no vulnerability databases. Set CRAB_UPDATE_DB to true on a connected agent or populate CRAB_CACHE_DIR."
+                              fi
+                            fi
+                        ''')
+                    }
+                    if (env.CRAB_UPDATE_DB == 'true') {
+                        // The update needs the network; crabContainerArgs() still isolates an offline scan.
+                        docker.image(env.CRAB_IMAGE).inside('--entrypoint= -e HOME=/tmp') {
+                            def updated = sh(script: 'crab-risk-scan db update --cache-dir ' + shellQuote(cacheDir) + ' ' +
+                                             shellQuote(env.CRAB_SCAN_PATH), returnStatus: true)
+                            if (updated != 0) {
+                                echo "WARNING: CRAB database update failed (exit ${updated}); scanning with the cached databases."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         stage('CRAB scan') {
             steps {
                 script {
@@ -60,7 +102,7 @@ pipeline {
                     if (env.CRAB_EXCEPTIONS) { args += ['--exceptions', env.CRAB_EXCEPTIONS] }
                     if (env.CRAB_FAIL_ON) { args += ['--fail-on', env.CRAB_FAIL_ON] }
                     if (env.CRAB_SBOM == 'true') { args += ['--sbom'] }
-                    def cacheDir = env.CRAB_CACHE_DIR ?: "${env.WORKSPACE_TMP}/crab-cache"
+                    def cacheDir = crabCacheDir()
                     sh 'mkdir -p ' + shellQuote(cacheDir)
                     args += ['--cache-dir', cacheDir]
                     if (env.CRAB_SERVER_URL) { args += ['--server', env.CRAB_SERVER_URL, '--project', env.CRAB_PROJECT] }
