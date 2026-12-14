@@ -22,7 +22,7 @@ The WebUI is a single-page application for the CRAB server. It lives in `web/` (
 | `/admin/tokens` | Service tokens | Worker, upload and read tokens, either global or bound to a project. A new token's secret is shown once. |
 | `/admin/workers` | Workers and job queue | Worker state and capabilities, plus the job queue for every project with status and project filters. The page refreshes every 5 seconds. |
 
-The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue.
+The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue. Every API request, including a report download, is abandoned after 30 seconds without a complete response. The page then shows "The server did not respond in time. Try again." and keeps its previous rows, and a polling list tries again on its next interval. A timeout does not end the session.
 
 The scan detail page downloads JSON, SARIF, Markdown, HTML, CSV, GitLab Code Quality, CycloneDX VEX, DOCX technical, DOCX executive and, when available, the stored SBOM. The server renders reports on request using current exceptions; the stored gate result is from scan time. The SBOM endpoint returns the stored CycloneDX or SPDX document, even though the button says “CycloneDX”.
 
@@ -83,7 +83,7 @@ On first start, set `CRAB_ADMIN_USERNAME` and `CRAB_ADMIN_PASSWORD` to create th
 |---|---|
 | `npm run dev` | Vite dev server with hot reload and the `/api` proxy. |
 | `npm run typecheck` | `tsc --noEmit` in strict mode. |
-| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth and errors, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, and role-gated controls. |
+| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth, errors and request timeouts, polling, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, and role-gated controls. |
 | `npm run build` | Type check, then a production build into `crab_risk_scan/server/static/`. |
 
 ## Build output and packaging

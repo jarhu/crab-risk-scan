@@ -33,6 +33,9 @@ import type {
 export const TOKEN_KEY = "crab.session";
 export const API_BASE = "/api/v1";
 export const MAX_PAGE_SIZE = 500;
+/** How long one API call, including reading its response body, may take. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+export const TIMEOUT_DETAIL = "The server did not respond in time. Try again.";
 
 type QueryValue = string | number | boolean | null | undefined;
 export type Query = Record<string, QueryValue>;
@@ -65,6 +68,8 @@ export interface ClientOptions {
   fetch?: typeof fetch;
   storage?: Storage;
   onUnauthorized?: () => void;
+  /** Milliseconds before a request is aborted; defaults to REQUEST_TIMEOUT_MS. */
+  timeoutMs?: number;
 }
 
 const DEFAULT_ERROR = "Request failed";
@@ -155,12 +160,35 @@ export class ApiClient {
   private readonly fetchImpl: typeof fetch;
   private readonly storage: Storage | undefined;
   private unauthorized: (() => void) | undefined;
+  private readonly timeoutMs: number;
 
   constructor(options: ClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? API_BASE;
     this.fetchImpl = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
     this.storage = options.storage ?? (typeof sessionStorage === "undefined" ? undefined : sessionStorage);
     this.unauthorized = options.onUnauthorized;
+    this.timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  }
+
+  /**
+   * Run one API call with a deadline. On expiry the fetch is aborted and the call rejects with
+   * an ApiError of status 0, which is never treated as a 401, so the session is kept.
+   */
+  private async timed<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // Reject first, so the abort's own rejection from fetch cannot win the race.
+        reject(new ApiError(0, TIMEOUT_DETAIL));
+        controller.abort();
+      }, this.timeoutMs);
+    });
+    try {
+      return await Promise.race([work(controller.signal), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   onUnauthorized(handler: (() => void) | undefined): void {
@@ -179,11 +207,11 @@ export class ApiClient {
     this.storage?.removeItem(TOKEN_KEY);
   }
 
-  private async send(method: string, path: string, query?: Query, body?: unknown, accept = "application/json"): Promise<Response> {
+  private async send(method: string, path: string, signal: AbortSignal, query?: Query, body?: unknown, accept = "application/json"): Promise<Response> {
     const headers: Record<string, string> = { Accept: accept };
     const token = this.getToken();
     if (token) headers.Authorization = `Bearer ${token}`;
-    const init: RequestInit = { method, headers, credentials: "same-origin" };
+    const init: RequestInit = { method, headers, credentials: "same-origin", signal };
     if (body !== undefined) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -210,16 +238,18 @@ export class ApiClient {
     throw error;
   }
 
-  async request<T>(method: string, path: string, options: { query?: Query; body?: unknown } = {}): Promise<T> {
-    const response = await this.send(method, path, options.query, options.body);
-    if (response.status === 204) return undefined as T;
-    const text = await response.text();
-    if (!text) return undefined as T;
-    try {
-      return JSON.parse(text) as T;
-    } catch {
-      throw new ApiError(response.status, "The server returned an unreadable response");
-    }
+  request<T>(method: string, path: string, options: { query?: Query; body?: unknown } = {}): Promise<T> {
+    return this.timed(async (signal) => {
+      const response = await this.send(method, path, signal, options.query, options.body);
+      if (response.status === 204) return undefined as T;
+      const text = await response.text();
+      if (!text) return undefined as T;
+      try {
+        return JSON.parse(text) as T;
+      } catch {
+        throw new ApiError(response.status, "The server returned an unreadable response");
+      }
+    });
   }
 
   async list<T>(path: string, query: Query & PageRequest = {}): Promise<Page<T>> {
@@ -238,10 +268,12 @@ export class ApiClient {
     return items.slice(0, limit);
   }
 
-  async download(path: string, query: Query | undefined, fallbackName: string): Promise<Download> {
-    const response = await this.send("GET", path, query, undefined, "*/*");
-    const blob = await response.blob();
-    return { blob, filename: filenameFromDisposition(response.headers.get("Content-Disposition"), fallbackName) };
+  download(path: string, query: Query | undefined, fallbackName: string): Promise<Download> {
+    return this.timed(async (signal) => {
+      const response = await this.send("GET", path, signal, query, undefined, "*/*");
+      const blob = await response.blob();
+      return { blob, filename: filenameFromDisposition(response.headers.get("Content-Disposition"), fallbackName) };
+    });
   }
 
   // Auth
