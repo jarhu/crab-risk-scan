@@ -41,8 +41,9 @@ variables:
 
 crab-scan:
   extends: .crab-base
-  # Only pipelines for protected branches write the cache. Merge request and unprotected pipelines
-  # have pull-only access to their own key. No job populates the unprotected key.
+  # Only protected branch pipelines write the cache, and only protected branch and tag pipelines read it. Merge
+  # request and unprotected pipelines discard what GitLab restores, because any pipeline on an unprotected ref can
+  # write that key, and scan with the scanner image's databases.
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       variables:
@@ -108,6 +109,14 @@ crab-scan:
       if [ -n "$tracked" ]; then
         echo "Refusing $CRAB_CACHE_DIR: it is tracked in the repository. Remove it from git."
         exit 2
+      fi
+      # Any pipeline on an unprotected ref can write the unprotected cache key. Merge request and unprotected
+      # pipelines discard what GitLab restored and start from the scanner image.
+      if [ "$CI_PIPELINE_SOURCE" = "merge_request_event" ] || [ "$CI_COMMIT_REF_PROTECTED" != "true" ]; then
+        if [ -d "$CRAB_CACHE_DIR" ]; then
+          echo "Discarding the restored cache: only protected branch and tag pipelines use it."
+          rm -rf -- "$CRAB_CACHE_DIR" || { echo "Could not discard $CRAB_CACHE_DIR."; exit 2; }
+        fi
       fi
       if [ -d "$CRAB_CACHE_DIR" ]; then
         mv "$CRAB_CACHE_DIR" "$CRAB_WORK_CACHE"

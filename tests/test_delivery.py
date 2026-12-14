@@ -795,7 +795,7 @@ class GitLabCacheTests(unittest.TestCase):
             "$CI_COMMIT_TAG": "pull",
         })
 
-    def run_scan(self, prepare, *, scenario="clean", gate=False, results="crab-results", inspect=None):
+    def run_scan(self, prepare, *, scenario="clean", gate=False, results="crab-results", inspect=None, ci=None):
         bash = posix_bash()
         if not bash:
             self.skipTest("POSIX bash not available")
@@ -828,6 +828,9 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
                        CRAB_SCAN_PATH=".", CRAB_ENGINES="auto", CRAB_UPDATE_DB="false", CRAB_POLICY="",
                        CRAB_EXCEPTIONS="", CRAB_FAIL_ON="", CRAB_SBOM="false", CRAB_SERVER_URL="",
                        CRAB_PROJECT="", CRAB_EXTRA_ARGS="", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+            for name in ("CI_PIPELINE_SOURCE", "CI_COMMIT_REF_PROTECTED"):
+                env.pop(name, None)
+            env.update(ci or {})
             if scenario == "policy":
                 shutil.copyfile(ROOT / "examples/demo/client.py", project / "client.py")
             env.update(SCENARIO=scenario, CRAB_TEST_PYTHON=shell_path(sys.executable),
@@ -859,14 +862,20 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
         self.git(project, "add", "app.py")
         self.git(project, "commit", "-q", "-m", "init")
 
-    def test_untracked_cache_is_used(self):
-        def prepare(project):
-            self.init(project)
-            (project / ".crab-cache").mkdir()
-            (project / ".crab-cache" / "db").write_text("cached")
+    PROTECTED_PUSH = {"CI_PIPELINE_SOURCE": "push", "CI_COMMIT_REF_PROTECTED": "true"}
 
-        result, cache_back, report = self.run_scan(prepare)
+    def prepare_cached(self, project, content="cached"):
+        self.init(project)
+        (project / ".crab-cache").mkdir()
+        (project / ".crab-cache" / "db").write_text(content)
+
+    def test_untracked_cache_is_used(self):
+        def inspect(project):
+            self.assertEqual((project / ".crab-cache" / "db").read_text(), "cached")
+
+        result, cache_back, report = self.run_scan(self.prepare_cached, inspect=inspect, ci=self.PROTECTED_PUSH)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Discarding", result.stdout)
         self.assertTrue(cache_back)
         self.assertTrue(report)
 
@@ -879,8 +888,9 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
             self.init(project)
             (project / ".crab-cache").mkdir()
 
-        result, _, _ = self.run_scan(prepare, scenario="image-cache")
+        result, _, _ = self.run_scan(prepare, scenario="image-cache", ci=self.PROTECTED_PUSH)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Discarding", result.stdout)
 
     def prepare_stale(self, project):
         self.init(project)
@@ -971,6 +981,34 @@ exec "$CRAB_TEST_PYTHON" -m crab_risk_scan "$@"
 
                 result, _, report = self.run_scan(self.init, results=results, inspect=inspect)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(report)
+
+    def test_unprotected_pipelines_discard_the_restored_cache(self):
+        # Any pipeline on an unprotected ref can write the unprotected key, so its content is never scanned with.
+        def inspect(project):
+            self.assertFalse((project / ".crab-cache" / "db").exists())
+
+        for source, protected in (("merge_request_event", "true"), ("merge_request_event", "false"),
+                                  ("push", "false"), ("push", "")):
+            with self.subTest(source=source, protected=protected):
+                ci = {"CI_PIPELINE_SOURCE": source, "CI_COMMIT_REF_PROTECTED": protected}
+                result, _, report = self.run_scan(lambda project: self.prepare_cached(project, "planted"),
+                                                  scenario="image-cache", inspect=inspect, ci=ci)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Discarding the restored cache", result.stdout)
+                self.assertTrue(report)
+
+    def test_protected_tag_and_schedule_pipelines_keep_the_cache(self):
+        def inspect(project):
+            self.assertEqual((project / ".crab-cache" / "db").read_text(), "cached")
+
+        for source in ("push", "schedule"):
+            with self.subTest(source=source):
+                ci = {"CI_PIPELINE_SOURCE": source, "CI_COMMIT_REF_PROTECTED": "true"}
+                result, cache_back, report = self.run_scan(self.prepare_cached, inspect=inspect, ci=ci)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("Discarding", result.stdout)
+                self.assertTrue(cache_back)
                 self.assertTrue(report)
 
 
