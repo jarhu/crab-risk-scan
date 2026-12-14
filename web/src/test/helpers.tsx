@@ -3,7 +3,7 @@ import { render } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { vi } from "vitest";
 import { ApiClient } from "../api/client";
-import type { User } from "../api/types";
+import type { ScanDetail, User } from "../api/types";
 import { AuthProvider } from "../auth/AuthContext";
 
 export function jsonResponse(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -38,3 +38,45 @@ export function renderRoute(element: ReactNode, { path, url, client, user }: { p
     </MemoryRouter>,
   );
 }
+
+const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 };
+
+/** A finished scan #5 of project demo with no findings. */
+export const SCAN: ScanDetail = {
+  id: 5,
+  project: "demo",
+  revision: null,
+  branch: "main",
+  source: "upload",
+  status: "passed",
+  created_at: "2026-12-01T00:00:00Z",
+  counts,
+  categories: { sast: 0, secrets: 0, iac: 0, sca: 0, container: 0 },
+  total: 0,
+  suppressed: 0,
+  new: null,
+  policy: {
+    passed: true,
+    source: "default",
+    minimum_severity: "high",
+    new_only: false,
+    include_review: false,
+    actionable: 0,
+    suppressed: 0,
+    disabled_findings: 0,
+    violations: [],
+    expired_exceptions: [],
+    stale_exceptions: [],
+  },
+  imports: [],
+  errors: [],
+  comparison: null,
+  target: "demo",
+  repository: null,
+  tool: { name: "crab-risk-scan", version: "9.9.9" },
+  has_sbom: false,
+  producers: [],
+  stream_id: 1,
+  scanned_at: "2026-12-01T00:00:00Z",
+  ownership: null,
+};

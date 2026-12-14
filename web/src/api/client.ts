@@ -257,15 +257,22 @@ export class ApiClient {
     return normalizePage<T>(body);
   }
 
-  /** Fetch every page of a list endpoint, up to `limit` items. */
-  async listAll<T>(path: string, query: Query = {}, limit = 5000): Promise<T[]> {
+  /** Fetch every page of a list endpoint, up to `limit` items, keeping the server's total. */
+  async listPages<T>(path: string, query: Query = {}, limit = 5000): Promise<Page<T>> {
     const items: T[] = [];
+    let total = 0;
     for (let page = 1; items.length < limit; page += 1) {
       const result = await this.list<T>(path, { ...query, page, page_size: MAX_PAGE_SIZE });
       items.push(...result.items);
+      total = Math.max(result.total, items.length);
       if (result.items.length < MAX_PAGE_SIZE || items.length >= result.total) break;
     }
-    return items.slice(0, limit);
+    return { items: items.slice(0, limit), total };
+  }
+
+  /** Fetch every page of a list endpoint, up to `limit` items. */
+  async listAll<T>(path: string, query: Query = {}, limit = 5000): Promise<T[]> {
+    return (await this.listPages<T>(path, query, limit)).items;
   }
 
   download(path: string, query: Query | undefined, fallbackName: string): Promise<Download> {
@@ -356,7 +363,7 @@ export class ApiClient {
 
   // Members
   members(key: string): Promise<Page<Member>> {
-    return this.list<Member>(`/projects/${seg(key)}/members`, { page_size: MAX_PAGE_SIZE });
+    return this.listPages<Member>(`/projects/${seg(key)}/members`);
   }
   setMember(key: string, userId: string | number, role: ProjectRole): Promise<Member> {
     return this.request("PUT", `/projects/${seg(key)}/members/${seg(userId)}`, { body: { role } });
@@ -456,14 +463,13 @@ export class ApiClient {
   }
 
   // Workers
-  async workers(): Promise<Worker[]> {
-    const body = await this.request<unknown>("GET", "/workers");
-    return normalizePage<Worker>(body).items;
+  workers(): Promise<Worker[]> {
+    return this.listAll<Worker>("/workers");
   }
 
   // Schedules
   schedules(key: string): Promise<Page<Schedule>> {
-    return this.list<Schedule>(`/projects/${seg(key)}/schedules`, { page_size: MAX_PAGE_SIZE });
+    return this.listPages<Schedule>(`/projects/${seg(key)}/schedules`);
   }
   createSchedule(key: string, body: ScheduleInput): Promise<Schedule> {
     return this.request("POST", `/projects/${seg(key)}/schedules`, { body });

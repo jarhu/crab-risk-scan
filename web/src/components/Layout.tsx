@@ -100,7 +100,7 @@ export function AppLayout() {
           </button>
         </div>
       </header>
-      <main id="main" className="content">
+      <main id="main" className="content" tabIndex={-1}>
         <Outlet />
       </main>
     </div>

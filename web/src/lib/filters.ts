@@ -8,19 +8,24 @@ function pick<T extends string>(value: string | null, allowed: readonly T[]): T 
   return allowed.find((item) => item === value) ?? "";
 }
 
+// Text filters are cut to the server's query limits (crab_risk_scan/server/api_scans.py list_findings): a longer
+// value would be refused. Producer names are report identifiers of up to 256 characters, and the server
+// accepts a comma-separated list of up to 500.
+const LIMITS = { producer: 500, service: 64, owner: 256, q: 200 } as const;
+
 /** Read finding filters from URL search parameters, dropping unknown values. */
 export function filtersFromParams(params: URLSearchParams): FindingFilters {
   return {
     severity: pick(params.get("severity"), SEVERITIES),
     category: pick(params.get("category"), CATEGORIES),
     status: pick(params.get("status"), STATUSES),
-    producer: (params.get("producer") ?? "").slice(0, 64),
+    producer: (params.get("producer") ?? "").slice(0, LIMITS.producer),
     kind: pick(params.get("kind"), KINDS),
     new: pick(params.get("new"), BOOLS),
-    service: (params.get("service") ?? "").slice(0, 64),
-    owner: (params.get("owner") ?? "").slice(0, 256),
+    service: (params.get("service") ?? "").slice(0, LIMITS.service),
+    owner: (params.get("owner") ?? "").slice(0, LIMITS.owner),
     ownership: pick(params.get("ownership"), OWNERSHIP_STATES),
-    q: (params.get("q") ?? "").slice(0, 200),
+    q: (params.get("q") ?? "").slice(0, LIMITS.q),
   };
 }
 

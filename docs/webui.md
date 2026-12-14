@@ -11,7 +11,7 @@ The WebUI is a single-page application for the CRAB server. It lives in `web/` (
 | `/projects` | Projects | List with role, and the policy status (marked "coverage incomplete" when the scan skipped or partially evaluated an input) and open findings of each project's posture scan. A project whose newest scan did not replace it shows "Newer scan #N not counted". Administrators also see a create form. |
 | `/projects/:key` | Project overview | Severity cards, category bars, policy status, trend, top rules and packages, and recent scans, all from the posture scan. Scans are marked "coverage incomplete" in the same way. When the latest scan did not replace the posture scan, a notice names both scans and why, for example the producers the latest scan did not evaluate. Maintainers can use the latest scan for figures from that notice. |
 | `/projects/:key/scans` | Scan history | Scans from newest to oldest, with the same coverage marker. Select two scans, on one page or on different pages, to compare the newer one (head) with the older one (base). The selection count lists the selected scans, and "Clear selection" empties it. |
-| `/scans/:id` | Scan detail | Metadata, policy result and violations, a coverage marker and notice when coverage is incomplete without errors, expired and stale exceptions, coverage table from `imports` plus built-in scopes from `container_coverage` and `parser_coverage` that had something to evaluate, errors, embedded comparison, and report downloads. Administrators can delete the scan. |
+| `/scans/:id` | Scan detail | Metadata, policy result and violations, a coverage marker and notice when coverage is incomplete without errors, expired and stale exceptions, coverage table from `imports` plus built-in scopes from `container_coverage` and `parser_coverage` that had something to evaluate, errors, embedded comparison, and report downloads. "View open findings" opens the findings list filtered to unsuppressed findings, the ones its count includes. "Compare with" lists the 100 newest scans of the project, and "Load older scans" adds the next 100. Administrators can delete the scan. |
 | `/scans/:id/findings` | Findings | Filters for severity, category, status, producer, kind, new and free text. When the scan has ownership data, filters for service, owner (with "Unowned" for findings without owners) and ownership state (one service, shared, no service, no path) and a Service column are added. Filters are kept in the URL. Opening a finding shows a detail drawer with the finding's service and owners, its dependency paths and Python reachability evidence when the scan recorded them, its history, and a triage form. |
 | `/scans/:id/compare?base=:id` | Compare | Lists new, fixed and unverified findings and counts unchanged ones. Marks a base or head scan with incomplete coverage. |
 | `/projects/:key/exceptions` | Exceptions | Lists, edits and deletes exceptions, and downloads the exceptions v2 export for CI. |
@@ -22,7 +22,11 @@ The WebUI is a single-page application for the CRAB server. It lives in `web/` (
 | `/admin/tokens` | Service tokens | Worker, upload and read tokens, either global or bound to a project. A new token's secret is shown once. |
 | `/admin/workers` | Workers and job queue | Worker state and capabilities, plus the job queue for every project with status and project filters. The page refreshes every 5 seconds. |
 
+A paged list that shrinks below the page you are on, for example after you delete the only row of the last page, moves back to its new last page. Worker, member and schedule lists load every page from the server. The user form checks the server's limits before sending: usernames of 1 to 64 characters and passwords of 10 to 1024.
+
 The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue. Every API request, including a report download, is abandoned after 30 seconds without a complete response. The page then shows "The server did not respond in time. Try again." and keeps its previous rows, and a polling list tries again on its next interval. A timeout does not end the session.
+
+A drawer keeps Tab and Shift+Tab inside it while open and returns focus to the control that opened it when it closes, or to the main region when that control is gone. The Compare tabs move with the arrow keys, Home and End. An error while rendering shows a "Something went wrong" page with a link to the dashboard instead of a blank page.
 
 The scan detail page downloads JSON, SARIF, Markdown, HTML, CSV, GitLab Code Quality, CycloneDX VEX, DOCX technical, DOCX executive and, when available, the stored SBOM. The server renders reports on request using current exceptions; the stored gate result is from scan time. The SBOM endpoint returns the stored CycloneDX or SPDX document, even though the button says “CycloneDX”.
 
@@ -64,7 +68,7 @@ Hidden controls only make the interface simpler. The server enforces every permi
 | Untrusted text | Every API string is rendered as a React text node. The source contains no `dangerouslySetInnerHTML`. |
 | Links | Links built from data, such as repository URLs and `help_uri`, are rendered only for `http:` and `https:` URLs. Other values are shown as plain text. External links use `rel="noopener noreferrer nofollow"`. |
 | Download names | File names from `Content-Disposition` are reduced to `[A-Za-z0-9._-]` without path components. |
-| Post-login redirect | Only same-origin application paths are accepted as `next`. |
+| Post-login redirect | Only same-origin application paths are accepted as `next`. A value with control characters, spaces or a backslash, one whose path would resolve to another host after the URL parser removes dot segments, or one that points at `/login` opens the dashboard instead. |
 
 ## Development
 
@@ -83,7 +87,7 @@ On first start, set `CRAB_ADMIN_USERNAME` and `CRAB_ADMIN_PASSWORD` to create th
 |---|---|
 | `npm run dev` | Vite dev server with hot reload and the `/api` proxy. |
 | `npm run typecheck` | `tsc --noEmit` in strict mode. |
-| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth, errors and request timeouts, polling, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, and role-gated controls. |
+| `npm test` | Vitest with jsdom and Testing Library. Covers API client auth, errors and request timeouts, polling, findings filter state including the ownership filters, the finding detail ownership rows, dependency paths, reachability evidence, history and exception eligibility notice, the triage payload, the severity summary, link and text safety, role-gated controls, complete worker, member and schedule lists, the return to the last page after a delete, the user form limits, the scan detail compare and findings links, the post-login destination and render error page, drawer focus and the Compare tabs keyboard. |
 | `npm run build` | Type check, then a production build into `crab_risk_scan/server/static/`. |
 
 ## Build output and packaging

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import type { ReportFormat, ScanDetail as Scan } from "../api/types";
+import type { ReportFormat, ScanDetail as Scan, ScanSummary } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { CategoryBars, SeverityCards } from "../components/charts";
 import { CoverageMarker } from "../components/scans";
@@ -169,13 +169,27 @@ function Policy({ scan }: { scan: Scan }) {
   );
 }
 
+const COMPARE_PAGE_SIZE = 100;
+
+/** Pick a base scan of the same project; ScanDetail remounts it per project, which resets the loaded pages. */
 function CompareWith({ scan }: { scan: Scan }) {
   const { api } = useAuth();
   const navigate = useNavigate();
-  const { data } = useAsync(() => api.scans(scan.project, { page_size: 100 }), [scan.project]);
-  const others = (data?.items ?? []).filter((item) => String(item.id) !== String(scan.id));
+  // Newest scans first; each "Load older scans" fetches one more page instead of the whole history up front.
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState<ScanSummary[][]>([]);
+  const { data, error, loading, reload } = useAsync(() => api.scans(scan.project, { page, page_size: COMPARE_PAGE_SIZE }), [scan.project, page]);
+  useEffect(() => {
+    if (data) setPages((current) => Object.assign([...current], { [page - 1]: data.items }));
+  }, [data, page]);
+  // A scan uploaded between pages shifts the next page by one; list each scan once.
+  const seen = new Set<string>([String(scan.id)]);
+  const others = pages.flat().filter((item) => !seen.has(String(item.id)) && Boolean(seen.add(String(item.id))));
+  const more = data !== undefined && page * COMPARE_PAGE_SIZE < data.total;
   const [base, setBase] = useState("");
-  if (!others.length) return null;
+  // A page that failed to load is retried, not skipped: the next click asks for the same page again.
+  const failed = Boolean(error) && !loading;
+  if (!others.length && !more && !failed) return null;
   return (
     <form
       className="inline-form"
@@ -198,6 +212,16 @@ function CompareWith({ scan }: { scan: Scan }) {
       <button type="submit" className="btn" disabled={!base}>
         Compare
       </button>
+      {failed ? (
+        <button type="button" className="btn" onClick={reload}>
+          Retry loading scans
+        </button>
+      ) : more ? (
+        <button type="button" className="btn" disabled={loading} onClick={() => setPage((current) => current + 1)}>
+          Load older scans
+        </button>
+      ) : null}
+      <ErrorMessage error={error} />
     </form>
   );
 }
@@ -284,10 +308,11 @@ export default function ScanDetail() {
         </div>
       </dl>
       <div className="actions">
-        <Link className="btn btn-primary" to={`/scans/${encodeURIComponent(String(scan.id))}/findings`}>
-          View findings ({scan.total})
+        {/* scan.total counts unsuppressed findings, so the link opens the list with the same open filter. */}
+        <Link className="btn btn-primary" to={`/scans/${encodeURIComponent(String(scan.id))}/findings?status=open`}>
+          View open findings ({scan.total})
         </Link>
-        <CompareWith scan={scan} />
+        <CompareWith key={scan.project} scan={scan} />
       </div>
       <section aria-labelledby="ssev-title">
         <h2 id="ssev-title">Open findings</h2>

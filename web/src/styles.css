@@ -217,6 +217,11 @@ code {
   left: 0.5rem;
 }
 
+/* The main region takes focus from the skip link and when a drawer's opener is gone; it is not a control. */
+main:focus {
+  outline: none;
+}
+
 /* Layout */
 .topbar {
   display: flex;

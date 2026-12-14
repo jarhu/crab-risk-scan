@@ -3,9 +3,20 @@ import type { GlobalRole, User } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { Drawer, Empty, ErrorMessage, Loading, Notice, Pagination, StatusBadge, confirmAction, useAction } from "../components/ui";
 import { formatDate } from "../lib/format";
+import { useClampedPage } from "../lib/paging";
 import { useAsync } from "../lib/useAsync";
 
 const PAGE_SIZE = 50;
+// Mirror crab_risk_scan/server/security.py: usernames 1-64 characters, passwords 10-1024 characters.
+const MAX_USERNAME = 64;
+const MIN_PASSWORD = 10;
+const MAX_PASSWORD = 1024;
+
+/** Password length as the server counts it (code points), not as the browser's minlength and maxlength do (UTF-16 units). No maxlength is set for that reason. */
+function passwordProblem(password: string): string | null {
+  const length = Array.from(password).length;
+  return length < MIN_PASSWORD || length > MAX_PASSWORD ? `Password must be ${MIN_PASSWORD} to ${MAX_PASSWORD} characters.` : null;
+}
 
 function UserForm({ user, onSubmit, onCancel }: { user?: User; onSubmit: (body: { username: string; password?: string; role: GlobalRole; active: boolean }) => Promise<unknown>; onCancel?: () => void }) {
   const [username, setUsername] = useState(user?.username ?? "");
@@ -19,6 +30,8 @@ function UserForm({ user, onSubmit, onCancel }: { user?: User; onSubmit: (body: 
     const body: { username: string; password?: string; role: GlobalRole; active: boolean } = { username: username.trim(), role, active };
     if (password) body.password = password;
     const done = await run(async () => {
+      const problem = password ? passwordProblem(password) : null;
+      if (problem) throw new Error(problem);
       await onSubmit(body);
       return true;
     });
@@ -35,11 +48,11 @@ function UserForm({ user, onSubmit, onCancel }: { user?: User; onSubmit: (body: 
       <ErrorMessage error={error} />
       <label className="field">
         <span>Username</span>
-        <input required maxLength={100} autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
+        <input required maxLength={MAX_USERNAME} autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} />
       </label>
       <label className="field">
         <span>{user ? "New password (leave empty to keep)" : "Password"}</span>
-        <input type="password" required={!user} minLength={8} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input type="password" required={!user} minLength={MIN_PASSWORD} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
       </label>
       <label className="field">
         <span>Role</span>
@@ -69,6 +82,7 @@ export default function AdminUsers() {
   const { api, user: me } = useAuth();
   const [page, setPage] = useState(1);
   const { data, error, loading, reload } = useAsync(() => api.users({ page, page_size: PAGE_SIZE }), [page]);
+  useClampedPage(page, setPage, data?.total, PAGE_SIZE, loading);
   const [editing, setEditing] = useState<User | null>(null);
   const [notice, setNotice] = useState("");
   const removal = useAction();
