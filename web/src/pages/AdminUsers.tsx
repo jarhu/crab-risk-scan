@@ -12,7 +12,7 @@ const MAX_USERNAME = 64;
 const MIN_PASSWORD = 10;
 const MAX_PASSWORD = 1024;
 
-/** Password length as the server counts it (code points), not as the browser does (UTF-16 units). */
+/** Password length as the server counts it (code points), not as the browser's minlength and maxlength do (UTF-16 units). No maxlength is set for that reason. */
 function passwordProblem(password: string): string | null {
   const length = Array.from(password).length;
   return length < MIN_PASSWORD || length > MAX_PASSWORD ? `Password must be ${MIN_PASSWORD} to ${MAX_PASSWORD} characters.` : null;
@@ -52,7 +52,7 @@ function UserForm({ user, onSubmit, onCancel }: { user?: User; onSubmit: (body: 
       </label>
       <label className="field">
         <span>{user ? "New password (leave empty to keep)" : "Password"}</span>
-        <input type="password" required={!user} minLength={MIN_PASSWORD} maxLength={MAX_PASSWORD} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input type="password" required={!user} minLength={MIN_PASSWORD} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
       </label>
       <label className="field">
         <span>Role</span>

@@ -178,7 +178,7 @@ function CompareWith({ scan }: { scan: Scan }) {
   // Newest scans first; each "Load older scans" fetches one more page instead of the whole history up front.
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState<ScanSummary[][]>([]);
-  const { data, loading } = useAsync(() => api.scans(scan.project, { page, page_size: COMPARE_PAGE_SIZE }), [scan.project, page]);
+  const { data, error, loading, reload } = useAsync(() => api.scans(scan.project, { page, page_size: COMPARE_PAGE_SIZE }), [scan.project, page]);
   useEffect(() => {
     if (data) setPages((current) => Object.assign([...current], { [page - 1]: data.items }));
   }, [data, page]);
@@ -187,7 +187,9 @@ function CompareWith({ scan }: { scan: Scan }) {
   const others = pages.flat().filter((item) => !seen.has(String(item.id)) && Boolean(seen.add(String(item.id))));
   const more = data !== undefined && page * COMPARE_PAGE_SIZE < data.total;
   const [base, setBase] = useState("");
-  if (!others.length && !more) return null;
+  // A page that failed to load is retried, not skipped: the next click asks for the same page again.
+  const failed = Boolean(error) && !loading;
+  if (!others.length && !more && !failed) return null;
   return (
     <form
       className="inline-form"
@@ -210,11 +212,16 @@ function CompareWith({ scan }: { scan: Scan }) {
       <button type="submit" className="btn" disabled={!base}>
         Compare
       </button>
-      {more ? (
+      {failed ? (
+        <button type="button" className="btn" onClick={reload}>
+          Retry loading scans
+        </button>
+      ) : more ? (
         <button type="button" className="btn" disabled={loading} onClick={() => setPage((current) => current + 1)}>
           Load older scans
         </button>
       ) : null}
+      <ErrorMessage error={error} />
     </form>
   );
 }
