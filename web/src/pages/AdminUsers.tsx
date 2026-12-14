@@ -3,6 +3,7 @@ import type { GlobalRole, User } from "../api/types";
 import { useAuth } from "../auth/AuthContext";
 import { Drawer, Empty, ErrorMessage, Loading, Notice, Pagination, StatusBadge, confirmAction, useAction } from "../components/ui";
 import { formatDate } from "../lib/format";
+import { useClampedPage } from "../lib/paging";
 import { useAsync } from "../lib/useAsync";
 
 const PAGE_SIZE = 50;
@@ -69,6 +70,7 @@ export default function AdminUsers() {
   const { api, user: me } = useAuth();
   const [page, setPage] = useState(1);
   const { data, error, loading, reload } = useAsync(() => api.users({ page, page_size: PAGE_SIZE }), [page]);
+  useClampedPage(page, setPage, data?.total, PAGE_SIZE, loading);
   const [editing, setEditing] = useState<User | null>(null);
   const [notice, setNotice] = useState("");
   const removal = useAction();

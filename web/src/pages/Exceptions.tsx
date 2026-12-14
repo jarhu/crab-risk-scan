@@ -5,6 +5,7 @@ import { useProject } from "../components/Layout";
 import { TriageForm } from "../components/TriageForm";
 import { Can, DownloadButton, Drawer, Empty, ErrorMessage, Loading, Notice, Pagination, StatusBadge, confirmAction, useAction } from "../components/ui";
 import { formatDate, shortId } from "../lib/format";
+import { useClampedPage } from "../lib/paging";
 import { useAsync } from "../lib/useAsync";
 
 const PAGE_SIZE = 50;
@@ -14,6 +15,7 @@ export default function Exceptions() {
   const { api } = useAuth();
   const [page, setPage] = useState(1);
   const { data, error, loading, reload } = useAsync(() => api.exceptions(project.key, { page, page_size: PAGE_SIZE }), [project.key, page]);
+  useClampedPage(page, setPage, data?.total, PAGE_SIZE, loading);
   const [editing, setEditing] = useState<ProjectException | null>(null);
   const [notice, setNotice] = useState("");
   const removal = useAction();

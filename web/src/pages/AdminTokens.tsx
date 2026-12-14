@@ -4,6 +4,7 @@ import { useAuth } from "../auth/AuthContext";
 import { TokenSecret } from "../components/TokenSecret";
 import { Empty, ErrorMessage, Loading, Pagination, confirmAction, useAction } from "../components/ui";
 import { formatDate } from "../lib/format";
+import { useClampedPage } from "../lib/paging";
 import { useAsync } from "../lib/useAsync";
 
 const PAGE_SIZE = 50;
@@ -17,6 +18,7 @@ export default function AdminTokens() {
   const { api } = useAuth();
   const [page, setPage] = useState(1);
   const { data, error, loading, reload } = useAsync(() => api.tokens({ page, page_size: PAGE_SIZE }), [page]);
+  useClampedPage(page, setPage, data?.total, PAGE_SIZE, loading);
   const projects = useAsync(() => api.allProjects(), []);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<TokenScope[]>(["worker"]);

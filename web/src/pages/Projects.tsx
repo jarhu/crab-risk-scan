@@ -4,6 +4,7 @@ import { useAuth } from "../auth/AuthContext";
 import { CoverageMarker, NewerScan, SeverityInline } from "../components/scans";
 import { Can, Empty, ErrorMessage, ExternalLink, Loading, Pagination, StatusBadge, useAction } from "../components/ui";
 import { formatDate } from "../lib/format";
+import { useClampedPage } from "../lib/paging";
 import { useAsync } from "../lib/useAsync";
 
 const PAGE_SIZE = 50;
@@ -69,6 +70,7 @@ export default function Projects() {
   const { api, isAdmin } = useAuth();
   const [page, setPage] = useState(1);
   const { data, error, loading } = useAsync(() => api.projects({ page, page_size: PAGE_SIZE }), [page]);
+  useClampedPage(page, setPage, data?.total, PAGE_SIZE, loading);
   return (
     <div>
       <div className="page-header">
