@@ -313,6 +313,13 @@ def _is_fetch(token, items, k):
     return bool(dot) and member in DOWNLOAD_MEMBERS and not head.startswith("-") and _call(token, items, k)
 
 
+def _member_fetch(token):
+    """A fetch spelled as a download member call, `(...).DownloadString(...)` or `$w.DownloadString(...)`:
+    an expression argument, unlike a bare `irm` word, which an argument position reads as a literal."""
+    return type(token) is Tok and token.kind == "word" and token.fetch and \
+        token.text.rpartition(".")[2] in DOWNLOAD_MEMBERS
+
+
 def _mark(groups):
     """Bottom-up: a group contains a fetch if any token, nested group or string subexpression does."""
     for group in reversed(groups):
@@ -463,10 +470,11 @@ def _analyse(pipeline, lines, jobs, depth):
         command = (element[1] if len(element) > 1 else None) if call else first
         offset = 2 if call else 1
         if _is_iex(command):
-            # (A) a fetch earlier in the pipeline; (B) a fetch in an argument group or string subexpression.
+            # (A) a fetch earlier in the pipeline; (B) a fetch in an argument group, a string subexpression
+            # or a download member call.
             if fetched or any(item.fetch and (type(item) is Tok and item.kind == "str"
                                               or type(item) is Group and item.kind in ARGUMENT_GROUPS)
-                              for item in element[offset:]):
+                              or _member_fetch(item) for item in element[offset:]):
                 lines.add(command.line)
         for k, item in enumerate(element):
             # (B) [scriptblock]::Create(<fetch>) and $ExecutionContext.InvokeCommand script methods.
