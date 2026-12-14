@@ -351,6 +351,18 @@ def complete_inputs(imports):
     return sum(entry["status"] in ("complete", "imported") and not coverage_gap(entry) for entry in imports)
 
 
+def input_metrics(report):
+    """Count engine runs and imports separately from built-in scopes in every summary."""
+    imports = report.get("imports", [])
+    done = complete_inputs(imports)
+    text = f"{done} of {len(imports)} inputs complete"
+    scopes = [*report.get("container_coverage", {}).values(), *report.get("parser_coverage", {}).values()]
+    limited = sum(builtin_gap(scope) for scope in scopes if scope["reasons"] != ["no_image_archive"])
+    if limited:
+        text += f"; {limited} built-in scope{'s' if limited != 1 else ''} partial or skipped"
+    return {"complete_inputs": done, "input_count": len(imports), "input_summary": text}
+
+
 def builtin_gap(scope):
     """A built-in scope that had applicable files but did not evaluate all of them."""
     return scope["status"] == "partial" or (scope["status"] == "skipped" and scope["reasons"] != ["not_applicable"])
@@ -599,8 +611,7 @@ def build(report, generated_at=None):
         "signals": signals(report),
         "policy": policy_summary(report),
         "coverage": coverage(report),
-        "complete_inputs": complete_inputs(report["imports"]),
-        "input_count": len(report["imports"]),
+        **input_metrics(report),
         "frameworks": list(framework_rows(report["imports"])),
         "coverage_complete": coverage_complete(report),
         "platforms": platform_rows(report),

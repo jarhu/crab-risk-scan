@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string] $SourceDirectory,
     [Parameter(Mandatory)][string] $ReportFile,
     [string] $Rules = 'PSAvoidUsingPlainTextForPassword',
-    [string] $ModuleManifest
+    [string] $ModuleManifest,
+    [switch] $IncludeTargetCount
 )
 $ErrorActionPreference = 'Stop'
 if (!$ModuleManifest -and $env:CRAB_ENGINE_DIR -and [IO.Path]::IsPathFullyQualified($env:CRAB_ENGINE_DIR)) {
@@ -55,8 +56,10 @@ function Get-ScriptPath {
 # Explicit settings stop Invoke-ScriptAnalyzer from loading a PSScriptAnalyzerSettings.psd1 found in the target.
 $settings = @{ IncludeRules = [string[]]@($Rules -split ',' | Where-Object { $_ }) }
 # Bind -Path for each input file. PSScriptAnalyzer interprets it as a wildcard pattern.
+$targetCount = 0
 $records = @(
     Get-ScriptPath |
+    ForEach-Object { $targetCount++; $_ } |
     Invoke-ScriptAnalyzer -Path { [WildcardPattern]::Escape($_) } -Settings $settings -IncludeSuppressed |
     ForEach-Object {
         [ordered]@{
@@ -72,5 +75,10 @@ $records = @(
         }
     }
 )
-$json = ConvertTo-Json -InputObject $records -Depth 4
+# Keep the standalone diagnostic array compatible with existing consumers.
+$report = $records
+if ($IncludeTargetCount) {
+    $report = [ordered]@{ targets = $targetCount; results = $records }
+}
+$json = ConvertTo-Json -InputObject $report -Depth 5
 [IO.File]::WriteAllText($ReportFile, $json, [Text.UTF8Encoding]::new($false))

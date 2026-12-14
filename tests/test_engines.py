@@ -1205,6 +1205,19 @@ class CacheLinkTests(Folder):
 
 
 class SbomPathTests(unittest.TestCase):
+    def test_path_cleanup_preserves_syft_identity_and_generation_metadata(self):
+        from crab_risk_scan.sbom import relativize
+
+        target = Path("/checkout/demo")
+        for document in (
+            {"serialNumber": "urn:uuid:12345678-1234-4234-8234-123456789abc",
+             "metadata": {"timestamp": "2026-01-01T00:00:00Z", "component": {"name": "demo", "bom-ref": "root-id"}},
+             "dependencies": [{"ref": "root-id", "dependsOn": []}]},
+            {"documentNamespace": "https://example.test/spdx/demo-1", "creationInfo": {"created": "2026-01-01T00:00:00Z"}},
+        ):
+            self.assertEqual(relativize(document, target), document)
+
+
     def test_absolute_target_paths_become_source_relative(self):
         from crab_risk_scan.sbom import relativize
         for target, separator in ((Path("/home/runner/work/repo"), "/"),

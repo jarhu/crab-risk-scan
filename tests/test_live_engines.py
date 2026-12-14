@@ -100,6 +100,7 @@ class LiveEngineTests(unittest.TestCase):
             (target / ".gitignore").write_text("*\n")
             report = engine_run(self, target, "opengrep", 1)
             self.assertEqual(report["imports"][0]["rule_pack"], "crab-opengrep-v3")
+            self.assertGreaterEqual(report["imports"][0]["targets"], len(files))
             hits = report["findings"]
             self.assertEqual({hit["path"] for hit in hits}, set(files))
             self.assertEqual(len(hits), len(files))
@@ -151,6 +152,7 @@ class LiveEngineTests(unittest.TestCase):
             root = Path(tmp)
             (root / "hello.ps1").write_text("Write-Output 'hello'\n")
             report = engine_run(self, root, "psscriptanalyzer", 0)
+            self.assertEqual(report["imports"][0]["targets"], 1)
             self.assertEqual(report["imports"][0]["producer_version"],
                              load_lock()["engines"]["psscriptanalyzer"]["version"])
 
@@ -172,6 +174,7 @@ class LiveEngineTests(unittest.TestCase):
             (root / ".shellcheckrc").write_text("disable=SC2086\n")
             (root / ".bandit").write_text("[bandit]\nskips = B323\n")
             report = engine_run(self, root, "bandit,shellcheck", 1)
+            self.assertEqual({i["producer"]: i["targets"] for i in report["imports"]}, {"bandit": 1, "shellcheck": 1})
             self.assertEqual({f["producer"] for f in report["findings"]}, {"crab", "shellcheck", "bandit"})
             self.assertIn(2, [len(g["observations"]) for g in report["groups"]])
 

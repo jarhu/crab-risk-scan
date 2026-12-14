@@ -19,9 +19,20 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 | CycloneDX SBOM | `*.cdx.json` | Inventory generated with `--sbom` or `--image-sbom`; `sbom-image-<digest>.cdx.json` per image with [per-image `--image-sbom`](integrations.md#per-image-sbom-inventories-87) | none |
 | SPDX SBOM | `*.spdx.json` | Inventory generated with `--sbom` or `--image-sbom`; `sbom-image-<digest>.spdx.json` per image with per-image `--image-sbom` | none |
 
-The report renderers are deterministic for the same report, template and generation time. The CLI supplies the current render time for Markdown, HTML, DOCX and VEX. Without a time, DOCX core properties and archive entries use 1980-01-01. Raw Syft inventories are not guaranteed to be byte-identical across scans: CycloneDX serial numbers, timestamps and root IDs, and SPDX namespaces and creation times, can vary.
+## Reproducing report output
 
-Server downloads apply the project's current triage to finding states but retain the scan's stored policy result; a download does not rerun the gate. Its generation time is the download's render time, not the scan time. See [server reporting](server.md).
+With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
+
+Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. See [server reporting](server.md#triage-and-reports).
+
+Syft generates the SBOM separately. Even with identical inputs, expect these fields to vary between runs or checkouts.
+
+| Inventory | Fields that can vary |
+|---|---|
+| CycloneDX | `serialNumber` and `metadata.timestamp` can change on each run. Moving the checkout can change `metadata.component.bom-ref` and the directory name in `metadata.component.name`. |
+| SPDX | `documentNamespace` and `creationInfo.created` can change on each run. |
+
+CRAB replaces absolute checkout prefixes in string values and preserves Syft's identifiers and references. For package comparisons, compare package URLs and versions. Keep the original SBOM when you need its exact bytes or digest.
 
 ## Shared content
 
@@ -31,10 +42,25 @@ The standard human-readable reports use the same summary model. Schema-3 correla
 |---|---|
 | Counts | Open (unsuppressed) findings by severity, category and kind |
 | Policy status | `incomplete` when the report has errors, else `passed` or `failed` |
-| Coverage | One row per import with the findings that cite it; Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
+| Coverage | One row per engine, imported report or built-in scope, with target and finding counts. Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
 | Prioritization | KEV and malicious findings first, then severity, EPSS score and CVSS score |
 | Titles | `<advisory> in <package> <version>`, `Malicious package ...`, `Denied license ...`, or `producer/rule` |
 | Recommendations | Written by CRAB per category and signal; producer descriptions are never used |
+
+The CI console and executive reports count one input per entry in `imports`. The denominator includes skipped and failed inputs. The numerator counts complete or imported entries with no coverage gap, including in their reported frameworks. Built-in scopes appear separately. A partial scope or a skipped applicable scope appears alongside the input count, even when all external inputs completed. This summary does not change policy or exit status.
+
+**Files checked by built-in rules** (`files_scanned`) covers CRAB's own checks. **Targets** describes each producer's scope. A dash (`null` in JSON) means the number is unknown. Zero means the evidence reports no targets. Counts can overlap across producers.
+
+| Producer | Target count |
+|---|---|
+| Bandit | File entries in `metrics`, excluding `_totals` |
+| Opengrep | Distinct paths in `paths.scanned` |
+| PSScriptAnalyzer | Scripts passed to the analyzer by the [packaged exporter](integrations.md#powershell-inputs) when it records a count |
+| ShellCheck | Files passed to completed live batches, including scripts selected by shebang. Saved diagnostic arrays lack this count. |
+| Trivy | Result groups, which can include package inventories inside an image |
+| OSV | Distinct lockfile paths with a named, versioned package and an ecosystem |
+
+A list of findings cannot establish how many clean files the engine saw. CRAB leaves counts unknown for diagnostic-only inputs such as Gitleaks and for Checkov framework summaries that count checks or resources.
 
 Posture rating, first match wins:
 

@@ -150,7 +150,7 @@ def key_metrics(model):
         ["Fix available", str(found["fixable"])],
         ["New since base", str(found["new"]) if model["comparison"] else "not compared"],
         ["Suppressed by exception", str(counts["suppressed"])],
-        ["Scanner coverage", f"{model['complete_inputs']} of {model['input_count']} inputs complete"],
+        ["Scanner coverage", model["input_summary"]],
     ]
 
 
@@ -297,9 +297,9 @@ def write_scope(w, report, model):
     w.heading("Scope and coverage", 1)
     w.fields(metadata_pairs(model) + [("Files checked by built-in rules", str(report["files_scanned"]))])
     if model["coverage"]:
-        w.table(["Input", "Producer", "Origin", "Status", "Reason", "Version", "Findings"],
+        w.table(["Input", "Producer", "Origin", "Status", "Reason", "Version", "Targets", "Findings"],
                 [[str(r["input"]), r["producer"], r["origin"], r["status"], r["reason"], r["version"],
-                  str(r["findings"])] for r in model["coverage"]])
+                  str(r["targets"]) if r["targets"] is not None else "—", str(r["findings"])] for r in model["coverage"]])
     write_frameworks(w, model)
     w.paragraph("Coverage is complete." if model["coverage_complete"] else
                 "Coverage is incomplete. See the input and framework statuses and scan errors.")

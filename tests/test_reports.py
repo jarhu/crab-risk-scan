@@ -72,6 +72,33 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("SYNTHETIC_CANARY", run.stdout + run.stderr)
         return validate(json.loads(run.stdout))
 
+    def test_target_counts_come_from_coverage_evidence_even_without_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bandit = {"errors": [], "results": [], "metrics": {"_totals": {}, "SYNTHETIC_CANARY.py": {}, "b.py": {}}}
+            opengrep = {"version": "2.0.0", "errors": [], "results": [],
+                        "paths": {"scanned": ["SYNTHETIC_CANARY.py", "b.py", "b.py"]}}
+            result = self.scan(0, tmp, "--bandit", save(tmp, "b.json", bandit),
+                               "--opengrep", save(tmp, "o.json", opengrep),
+                               "--psscriptanalyzer", save(tmp, "ps.json", {"targets": 3, "results": []}))
+            self.assertEqual({i["producer"]: i["targets"] for i in result["imports"]},
+                             {"bandit": 2, "opengrep": 2, "psscriptanalyzer": 3})
+            self.assertEqual(result["findings"], [])
+
+    def test_zero_targets_and_unreported_targets_are_distinct(self):
+        empty = {"errors": [], "results": []}
+        self.assertIsNone(adapters.bandit(empty, None).targets)
+        self.assertIsNone(adapters.bandit(dict(empty, metrics={"invalid.py": None}), None).targets)
+        self.assertEqual(adapters.bandit(dict(empty, metrics={"_totals": {}}), None).targets, 0)
+        doc = dict(empty, version="2.0.0")
+        self.assertIsNone(adapters.opengrep(doc, None).targets)
+        self.assertIsNone(adapters.opengrep(dict(doc, paths={"scanned": [None]}), None).targets)
+        self.assertEqual(adapters.opengrep(dict(doc, paths={"scanned": []}), None).targets, 0)
+        self.assertIsNone(adapters.psscriptanalyzer([], None).targets)
+        self.assertIsNone(adapters.shellcheck([], None).targets)
+        for invalid in (-1, True, "2", None):
+            with self.subTest(count=invalid), self.assertRaises(ValueError):
+                adapters.psscriptanalyzer({"targets": invalid, "results": []}, None)
+
     def test_opengrep_skipped_target_is_partial(self):
         doc = {"version": "2.0.0", "results": [], "errors": [], "paths": {"skipped": [
             {"path": "app.min.js", "reason": "SYNTHETIC_CANARY"}]}}
@@ -532,6 +559,8 @@ class ImportReasonTests(unittest.TestCase):
                            "invalid_report.missing_field")
         self.assert_import(self.collect("bandit", {"errors": [], "results": "SYNTHETIC_CANARY"}),
                            "invalid_report.expected_array")
+        self.assert_import(self.collect("psscriptanalyzer", {"targets": "SYNTHETIC_CANARY", "results": []}),
+                           "invalid_report.invalid_psscriptanalyzer_export")
         self.assert_import(self.collect("trivy", trivy_doc([trivy_row()]), meta={"version": "0.1.0"}),
                            "invalid_report.version_mismatch")
 

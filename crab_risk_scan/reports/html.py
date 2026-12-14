@@ -246,10 +246,11 @@ SCRIPT = r"""
   function coverage() {
     var s = section("Coverage");
     var rows = data.coverage.map(function (r) {
-      return [String(r.input), r.producer, r.origin, r.status, r.reason, r.version, r.rule_pack, String(r.findings)];
+      return [String(r.input), r.producer, r.origin, r.status, r.reason, r.version, r.rule_pack,
+        r.targets == null ? "—" : String(r.targets), String(r.findings)];
     });
     if (rows.length) {
-      add(s, table(["Input", "Producer", "Origin", "Status", "Reason", "Version", "Rule pack", "Findings"], rows));
+      add(s, table(["Input", "Producer", "Origin", "Status", "Reason", "Version", "Rule pack", "Targets", "Findings"], rows));
     }
     frameworkCoverage(s);
     para(s, data.coverage_complete ? "Coverage is complete." :
@@ -606,7 +607,7 @@ def executive_payload(model):
         ["Fix available", str(found["fixable"])],
         ["New since base", str(found["new"]) if model["comparison"] else "not compared"],
         ["Suppressed by exception", str(counts["suppressed"])],
-        ["Scanner coverage", f"{model['complete_inputs']} of {model['input_count']} inputs complete"],
+        ["Scanner coverage", model["input_summary"]],
     ]
     # Allow-lists of the keys the executive page reads. The rest, such as repository, revision and
     # exception fingerprints in the policy, stay out of the executive page.

@@ -393,6 +393,20 @@ class KeepTests(Folder):
             pipeline.execute(self.options(keep_raw=self.base / "raw2"))
         self.assertEqual(raised.exception.raw_error, "write_failed")
 
+    def test_shellcheck_counts_inputs_across_clean_batches_only_on_live_runs(self):
+        for name in ("hook", "build.sh", "deploy.sh"):
+            (self.target / name).write_text("#!/bin/sh\necho ok\n")
+        shellcheck = fake_engine(self.base / "bin" / "shellcheck", "print('[]')\n", version="version: 0.11.0")
+        with mock.patch.object(engines, "SHELLCHECK_BATCH", 2):
+            result = pipeline.execute(ScanOptions(self.target, engines="shellcheck", cache_dir=self.cache,
+                                                  engine_paths={"shellcheck": shellcheck}, keep_raw=self.raw,
+                                                  revision="abc123"))
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.report["imports"][0]["targets"], 3)
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=self.raw / "run-manifest.json"))
+        self.assertEqual(replay.exit_code, 0)
+        self.assertIsNone(replay.report["imports"][0]["targets"])
+
     def test_shellcheck_batches_are_kept_when_merging_fails(self):
         (self.target / "a.sh").write_text("echo $1\n")
         shellcheck = fake_engine(self.base / "bin" / "shellcheck", "print('not json')\n", version="version: 0.11.0")

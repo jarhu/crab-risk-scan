@@ -43,8 +43,8 @@ def _validate(fmt, document):
 def relativize(value, target):
     """Replace the scanned directory's absolute path with "/" in every string.
 
-    Syft names file components by their absolute host path. Afterwards they match the
-    source-relative `syft:location` values and the host layout stays out of the inventory.
+    File component paths then match the source-relative `syft:location` values.
+    Syft's root name, path-derived identifiers and generation metadata can still vary.
     """
     prefixes = sorted({str(target), Path(target).as_posix()}, key=len, reverse=True)
 

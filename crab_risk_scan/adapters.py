@@ -79,6 +79,9 @@ def source(producer, module, rule, path, start, end, severity, *, columns=None, 
 
 def bandit(doc, root):
     result = ImportResult(partial=bool(array(doc["errors"])))
+    metrics = doc.get("metrics")
+    if isinstance(metrics, dict) and all(path and isinstance(row, dict) for path, row in metrics.items()):
+        result.targets = sum(path != "_totals" for path in metrics)
     for row in array(doc["results"]):
         line = positive_integer(row["line_number"])
         span = array(row.get("line_range", []))
@@ -144,7 +147,11 @@ def _opengrep_flow(trace, root):
 def opengrep(doc, root):
     errors = array(doc["errors"])
     result = ImportResult(version=token(doc["version"]), partial=bool(errors))
-    skipped = array(mapping(doc.get("paths", {})).get("skipped", []))
+    paths = mapping(doc.get("paths", {}))
+    scanned = paths.get("scanned")
+    if isinstance(scanned, list) and all(isinstance(path, str) and path for path in scanned):
+        result.targets = len(set(scanned))
+    skipped = array(paths.get("skipped", []))
     if skipped:
         from .engines import rule_pack_suffixes
         suffixes = rule_pack_suffixes()
@@ -382,6 +389,12 @@ def shellcheck(doc, root):
 
 def psscriptanalyzer(doc, root):
     result = ImportResult()
+    # Standalone and older exports are arrays of diagnostics with no target count.
+    if isinstance(doc, dict):
+        if set(doc) != {"targets", "results"} or type(doc["targets"]) is not int or doc["targets"] < 0:
+            raise ValueError("invalid PSScriptAnalyzer export")
+        result.targets = doc["targets"]
+        doc = doc["results"]
     for row in array(doc):
         if row["Severity"] == "ParseError":
             result.partial = True

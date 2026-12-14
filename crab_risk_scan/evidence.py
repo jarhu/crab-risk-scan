@@ -20,6 +20,7 @@ VALUE_ERRORS = {
     "missing trace sink": "missing_trace_sink", "invalid Checkov summary": "invalid_checkov_summary",
     "unexpected unattributed checks": "unexpected_unattributed_checks",
     "invalid Checkov framework": "invalid_checkov_framework",
+    "invalid PSScriptAnalyzer export": "invalid_psscriptanalyzer_export",
     "invalid Dockerfile resource": "invalid_dockerfile_resource",
     "invalid resource address": "invalid_resource_address", "unsupported Trivy document": "unsupported_trivy_document",
     "unexpected archive image ID": "unexpected_archive_image_id",

@@ -413,12 +413,16 @@ def summary_lines(report, *, exit_code, output_dir=None, upload=None, engine_pol
     if credential := credential_identity_line(report):
         lines.append(credential)
     imports = report.get("imports", [])
-    done = summary.complete_inputs(imports)
     incomplete = [f"{plain(item.get('producer'))} {plain(item.get('status'))}"
                   + (f" ({plain(item['reason'])})" if item.get("reason") else "")
                   for item in imports if item.get("status") not in ("complete", "imported")]
-    lines.append(f"Coverage: {done} of {len(imports)} inputs complete"
+    lines.append("Coverage: " + summary.input_metrics(report)["input_summary"]
                  + (f"; {', '.join(incomplete)}" if incomplete else ""))
+    if "files_scanned" in report:
+        lines.append(f"Files checked by built-in rules: {plain(report['files_scanned'])}")
+    for item in imports:
+        if item.get("targets") is not None:
+            lines.append(f"Targets (input {plain(item['input'])}): {plain(item['producer'])} {plain(item['targets'])}")
     if engine_policy is not None and engine_policy.active:
         lines.append(f"Engine policy: {engine_policy.mode}")
     for name, scope in [*report.get("container_coverage", {}).items(), *report.get("parser_coverage", {}).items()]:

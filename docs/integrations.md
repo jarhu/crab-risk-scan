@@ -69,6 +69,8 @@ The engine and the standalone exporter use literal paths, including brackets in 
 
 The engine selects [eight rules](detection-rules.md#psscriptanalyzer-1240--powershell-psscriptanalyzer). The standalone command below defaults to `PSAvoidUsingPlainTextForPassword`. To select more rules, pass a comma-separated list with `-Rules`. Both modes include diagnostics suppressed by a script's `SuppressMessageAttribute`. CRAB evaluates them like any other finding, so use a reviewed CRAB exception to accept one. Saved JSON can only supply the diagnostics its producer exported.
 
+The live engine passes `-IncludeTargetCount` to the exporter. Its JSON object has a `targets` count of script paths passed to the analyzer and a `results` array of diagnostics. The standalone command defaults to the original diagnostic array. CRAB accepts both forms with `--psscriptanalyzer` and reports the count as unknown for arrays.
+
 ### PowerShell execution policy
 
 CRAB does not override the PowerShell execution policy. On Windows, the host policy decides whether `pwsh` may run the packaged exporter, as for any other script. The run keeps the policy scopes of the account that starts CRAB:
@@ -438,6 +440,7 @@ A rejected report gives `invalid_report.DETAIL` in `imports[].reason` and `error
 | `invalid_path`, `network_path`, `parent_traversal`, `path_outside_target` | A path is malformed, a UNC or device path, contains `..`, or leaves the target |
 | `invalid_trace_path`, `incomplete_data_flow`, `invalid_data_flow_location`, `unsupported_trace_step`, `invalid_trace_endpoints`, `missing_trace_sink` | Malformed trace |
 | `version_mismatch` | The declared producer version differs from the report's |
+| `invalid_psscriptanalyzer_export` | The counted PowerShell export must contain only `results` and a non-negative integer `targets` |
 | `invalid_checkov_summary`, `invalid_checkov_framework`, `unexpected_checkov_framework`, `unexpected_unattributed_checks`, `invalid_dockerfile_resource`, `invalid_resource_address` | Checkov report rejected; `unexpected_checkov_framework` is a framework that was not selected |
 | `unsupported_trivy_document`, `unexpected_archive_image_id`, `ambiguous_manifest_digest`, `expected_vulnerability_report`, `invalid_package_url`, `expected_osv_lockfile` | Trivy or OSV-Scanner report rejected |
 | `unsupported_sarif_version`, `invalid_tool_component`, `invalid_rule_index`, `invalid_artifact_index`, `sarif_result_limit` | SARIF report rejected |
