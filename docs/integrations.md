@@ -440,6 +440,7 @@ A rejected report gives `invalid_report.DETAIL` in `imports[].reason` and `error
 | `invalid_path`, `network_path`, `parent_traversal`, `path_outside_target` | A path is malformed, a UNC or device path, contains `..`, or leaves the target |
 | `invalid_trace_path`, `incomplete_data_flow`, `invalid_data_flow_location`, `unsupported_trace_step`, `invalid_trace_endpoints`, `missing_trace_sink` | Malformed trace |
 | `version_mismatch` | The declared producer version differs from the report's |
+| `invalid_psscriptanalyzer_export` | The counted PowerShell export must contain only `results` and a non-negative integer `targets` |
 | `invalid_checkov_summary`, `invalid_checkov_framework`, `unexpected_checkov_framework`, `unexpected_unattributed_checks`, `invalid_dockerfile_resource`, `invalid_resource_address` | Checkov report rejected; `unexpected_checkov_framework` is a framework that was not selected |
 | `unsupported_trivy_document`, `unexpected_archive_image_id`, `ambiguous_manifest_digest`, `expected_vulnerability_report`, `invalid_package_url`, `expected_osv_lockfile` | Trivy or OSV-Scanner report rejected |
 | `unsupported_sarif_version`, `invalid_tool_component`, `invalid_rule_index`, `invalid_artifact_index`, `sarif_result_limit` | SARIF report rejected |

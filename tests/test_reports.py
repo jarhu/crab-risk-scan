@@ -559,6 +559,8 @@ class ImportReasonTests(unittest.TestCase):
                            "invalid_report.missing_field")
         self.assert_import(self.collect("bandit", {"errors": [], "results": "SYNTHETIC_CANARY"}),
                            "invalid_report.expected_array")
+        self.assert_import(self.collect("psscriptanalyzer", {"targets": "SYNTHETIC_CANARY", "results": []}),
+                           "invalid_report.invalid_psscriptanalyzer_export")
         self.assert_import(self.collect("trivy", trivy_doc([trivy_row()]), meta={"version": "0.1.0"}),
                            "invalid_report.version_mismatch")
 
