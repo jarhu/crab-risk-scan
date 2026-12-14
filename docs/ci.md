@@ -40,7 +40,7 @@ Set `CRAB_CREDENTIAL_KEY` (64 hex characters) from the CI secret store, as you w
 | `report.sarif` | SARIF 2.1.0 for GitHub code scanning, GitLab Ultimate and Azure DevOps |
 | `report.md` | Markdown report, also used as the job summary |
 | `report.html` | Standalone HTML report |
-| `report.csv` | One row per finding |
+| `report.csv` | One row per finding, with `group` and `group_primary` columns |
 | `gl-code-quality-report.json` | GitLab Code Quality report |
 | `sbom.cdx.json` | CycloneDX SBOM, with `--sbom` or a single-image `--image-sbom` |
 | `sbom-image-<digest>.cdx.json`, `sbom-image-<digest>.spdx.json` | One SBOM per scanned image, with [per-image `--image-sbom`](integrations.md#per-image-sbom-inventories-87); the console summary adds one `Image inventory` line per image |
@@ -78,7 +78,7 @@ For Checkov, the CI summary separates engine completion from [framework coverage
 
 Annotation paths are relative to the checkout root (`GITHUB_WORKSPACE`, `BUILD_SOURCESDIRECTORY`), so subdirectory scans annotate the right files. Annotation data and properties are escaped, so file names and messages cannot inject workflow or logging commands. Console text has control characters replaced.
 
-GitHub outputs: `exit-code`, `passed`, `actionable`, `suppressed`, `findings`, `errors`, one count per severity (`critical` ... `unknown`, unsuppressed only), `results-dir`, `json`, `sarif`, `markdown`, `html`, `csv`, `codequality`, `sbom`, `run`, `upload-status` (`uploaded`, `failed` or `not_configured`) and `scan-url`.
+GitHub outputs: `exit-code`, `passed`, `actionable`, `suppressed`, `findings`, `errors`, one count per severity (`critical` ... `unknown`, unsuppressed only), `results-dir`, `json`, `sarif`, `markdown`, `html`, `csv`, `codequality`, `sbom`, `run`, `upload-status` (`uploaded`, `failed` or `not_configured`) and `scan-url`. `actionable` and `suppressed` count correlation groups, as the policy does; `findings` and the per-severity outputs count observations.
 
 ## Exit status
 

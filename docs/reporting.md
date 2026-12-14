@@ -12,7 +12,7 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 | sarif | `*.sarif`, `*.sarif.json` | SARIF 2.1.0 with rule metadata, suppressions and provenance | none |
 | markdown | `*.md`, `*.markdown` | GitHub-flavoured report | technical, executive |
 | html | `*.html`, `*.htm` | One self-contained file with filter, sort and search | technical, executive |
-| csv | `*.csv` | One row per finding | none |
+| csv | `*.csv` | One row per finding, with its correlation `group` and `group_primary` | none |
 | docx | `*.docx` | Word document; needs the `docx` extra | technical, executive, custom `.docx` |
 | codequality | `*.codequality.json`, `gl-code-quality-report.json` | GitLab Code Quality JSON | none |
 | vex | `*.vex.json` | CycloneDX 1.6 VEX for dependency and container vulnerabilities | none |
@@ -36,11 +36,11 @@ CRAB replaces absolute checkout prefixes in string values and preserves Syft's i
 
 ## Shared content
 
-The standard human-readable reports use the same summary model. Schema-3 correlation groups link observations; they do not deduplicate the policy gates or per-finding exports. See [#132](https://github.com/jarhu/crab-risk-scan/issues/132).
+The standard human-readable reports use the same summary model. Policy gates, summary counts and prioritized tables count each schema-3 correlation group once, from its unsuppressed members ([#132](https://github.com/jarhu/crab-risk-scan/issues/132)). Detail tables, CSV rows, SARIF results and Code Quality entries stay one per observation; CSV rows add the `group` ID (empty when no group lists the finding) and `group_primary`, `true` on the row that represents its group. A group is represented by its lead: an unsuppressed member first, then by prioritization, then an advisory with a CVE ID, then the fingerprint. The prioritized table names the other members' advisories as `(also ...)`, and each detail row lists its correlated observations by producer, rule and fingerprint prefix.
 
 | Element | Rule |
 |---|---|
-| Counts | Open (unsuppressed) findings by severity, category and kind |
+| Counts | Correlation groups with an open (unsuppressed) member, by their lead's severity, category and kind. Suppressed counts groups without an open member |
 | Policy status | `incomplete` when the report has errors, else `passed` or `failed` |
 | Coverage | One row per engine, imported report or built-in scope, with target and finding counts. Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
 | Prioritization | KEV and malicious findings first, then severity, EPSS score and CVSS score |
@@ -443,11 +443,13 @@ A checkout can ship a link such as `crab-results -> ~/.ssh`. CRAB therefore trea
 
 Code Quality contains open findings with a checkout path. Severity: critical `blocker`, high `critical`, medium and unknown `major`, low `minor`, info `info`. The fingerprint is the CRAB fingerprint, and the line is 1 when unknown.
 
-VEX contains sca and container findings with a package. License findings are policy results and are excluded. Each vulnerability affects its component by purl, and its `bom-ref` is `crab-<fingerprint>`. The serial number is a UUIDv5 over the target, revision and the finding states.
+VEX contains sca and container findings with a package. License findings are policy results and are excluded. Each correlation group of those findings becomes one vulnerability. Its lead is chosen as in the other reports but without regard to exceptions: the `id` is the lead's advisory, the other members' advisories and every alias become `references`, and the `bom-ref` is `crab-<lead fingerprint>`, so it changes when the group's membership changes. Properties record the lead's `crab:fingerprint`, `crab:severity` and `crab:category`, the sorted member fingerprints in `crab:observations` (comma-separated), the group ID in `crab:group`, and `crab:kev`, `crab:epss` (the highest score) and `crab:image_digest` when any member has them. Ratings and CWE numbers are merged without repeats, lead first. The recommendation names the fixed version only when the members record one; different fixed versions get a CRAB note naming them. Each vulnerability affects its components by purl. Package URLs that differ only in qualifiers other than `arch`, `type` and `classifier` (for example `?source=`) share one component, which uses the spelling with the fewest qualifiers, then the shortest, then the first in sort order. The serial number is a UUIDv5 over the target, revision and the state of every finding.
+
+A group's `analysis` is the members' analysis when every member has the same one, so an exception on some members only leaves it `in_triage`.
 
 | Exception | `analysis` |
 |---|---|
-| None, or an expired exception | `state: in_triage` |
+| None, an expired exception, or members whose analyses differ | `state: in_triage` |
 | accepted | `state: exploitable`, `response: [will_not_fix]` |
 | false_positive | `state: false_positive` |
 | not_affected | `state: not_affected` with the exception's justification |
