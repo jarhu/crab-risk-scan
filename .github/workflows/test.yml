@@ -69,6 +69,19 @@ jobs:
         env:
           CRAB_TEST_POSTGRES: postgresql+psycopg://postgres:ci-fixture@localhost:5432/crab_test
 
+      - name: Check out the previous server for the upgrade rehearsal
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: jarhu/crab-risk-scan
+          ref: 37e37cdffc07a6a47713e47c20142484d6b36c04 # v0.3.2
+          path: .ci/previous
+          persist-credentials: false
+      - name: Upgrade and restore SQLite and PostgreSQL from v0.3.2
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          python -I tests/deployment/upgrade.py .ci/previous --postgres-container "${POSTGRES_CONTAINER:?}"
+
   engines:
     name: Live engines (Ubuntu, Python 3.13)
     runs-on: ubuntu-latest
