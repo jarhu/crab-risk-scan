@@ -230,7 +230,7 @@ def collect(local, *, root, inputs=(), run_manifest=None, revision=None, branch=
                     and not batch.frameworks.keys() <= set(meta["selected_frameworks"])):
                 raise ValueError("unexpected Checkov framework")
             version = batch.version or version
-            entry.update(producer_version=version, targets=batch.targets,
+            entry.update(producer_version=version, targets=meta.get("targets", batch.targets),
                          status=status if status in {"complete", "partial"} else "imported")
             if batch.unevaluated_manifests:
                 entry["unevaluated_manifests"] = batch.unevaluated_manifests

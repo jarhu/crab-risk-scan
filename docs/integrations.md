@@ -69,6 +69,8 @@ The engine and the standalone exporter use literal paths, including brackets in 
 
 The engine selects [eight rules](detection-rules.md#psscriptanalyzer-1240--powershell-psscriptanalyzer). The standalone command below defaults to `PSAvoidUsingPlainTextForPassword`. To select more rules, pass a comma-separated list with `-Rules`. Both modes include diagnostics suppressed by a script's `SuppressMessageAttribute`. CRAB evaluates them like any other finding, so use a reviewed CRAB exception to accept one. Saved JSON can only supply the diagnostics its producer exported.
 
+The live engine passes `-IncludeTargetCount` to the exporter. Its JSON object has a `targets` count of script paths passed to the analyzer and a `results` array of diagnostics. The standalone command defaults to the original diagnostic array. CRAB accepts both forms with `--psscriptanalyzer` and reports the count as unknown for arrays.
+
 ### PowerShell execution policy
 
 CRAB does not override the PowerShell execution policy. On Windows, the host policy decides whether `pwsh` may run the packaged exporter, as for any other script. The run keeps the policy scopes of the account that starts CRAB:

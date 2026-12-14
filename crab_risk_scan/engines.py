@@ -42,7 +42,8 @@ PSSA_SCRIPT = PACKAGE / "engines" / "psscriptanalyzer.ps1"
 # authorization raises PSSecurityException; a fixed exit status reports it without reading localized stderr.
 PSSA_POLICY_EXIT = 3
 PSSA_COMMAND = ("try { & $env:CRAB_PSSA_SCRIPT -SourceDirectory $env:CRAB_PSSA_SOURCE "
-                "-ReportFile $env:CRAB_PSSA_REPORT -Rules $env:CRAB_PSSA_RULES -ModuleManifest $env:CRAB_PSSA_MANIFEST } "
+                "-ReportFile $env:CRAB_PSSA_REPORT -IncludeTargetCount -Rules $env:CRAB_PSSA_RULES "
+                "-ModuleManifest $env:CRAB_PSSA_MANIFEST } "
                 f"catch [System.Management.Automation.PSSecurityException] {{ exit {PSSA_POLICY_EXIT} }}")
 POWERSHELL_CONFIG_LIMIT = 1024 * 1024
 SHELL_FOLDERS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
@@ -1356,6 +1357,9 @@ def run_engines(options, work_root, *, archive=None, omit_image=False, into=None
             status, reason = "failed", "execution_policy_unreadable"
         else:
             status, reason = run_engine(engine, ctx, options.engine_timeout)
+        if name == "shellcheck" and status in {"complete", "partial"}:
+            # The cached list is exactly the set passed to the successful batches.
+            meta["targets"] = len(_shellcheck_files(files))
         if name in {"trivy", "osv-scanner"} and status in {"complete", "skipped"}:
             # Start with lockfiles supported by both live scanners. Saved imports can cover a subset.
             expected = [path for path in files.paths if PurePosixPath(path).name in {"uv.lock", "package-lock.json"}]
