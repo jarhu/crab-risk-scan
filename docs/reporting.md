@@ -19,9 +19,20 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 | CycloneDX SBOM | `*.cdx.json` | Inventory generated with `--sbom` or `--image-sbom`; `sbom-image-<digest>.cdx.json` per image with [per-image `--image-sbom`](integrations.md#per-image-sbom-inventories-87) | none |
 | SPDX SBOM | `*.spdx.json` | Inventory generated with `--sbom` or `--image-sbom`; `sbom-image-<digest>.spdx.json` per image with per-image `--image-sbom` | none |
 
-The report renderers are deterministic for the same report, template and generation time. The CLI supplies the current render time for Markdown, HTML, DOCX and VEX. Without a time, DOCX core properties and archive entries use 1980-01-01. Raw Syft inventories are not guaranteed to be byte-identical across scans: CycloneDX serial numbers, timestamps and root IDs, and SPDX namespaces and creation times, can vary.
+### Reproducing report output
 
-Server downloads apply the project's current triage to finding states but retain the scan's stored policy result; a download does not rerun the gate. Its generation time is the download's render time, not the scan time. See [server reporting](server.md).
+With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
+
+Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. See [server reporting](server.md#triage-and-reports).
+
+Syft generates the SBOM separately. Even with identical inputs, expect these fields to vary between runs or checkouts.
+
+| Inventory | Fields that can vary |
+|---|---|
+| CycloneDX | `serialNumber` and `metadata.timestamp` can change on each run. Moving the checkout can change `metadata.component.bom-ref` and the directory name in `metadata.component.name`. |
+| SPDX | `documentNamespace` and `creationInfo.created` can change on each run. |
+
+CRAB replaces absolute checkout prefixes in string values and preserves Syft's identifiers and references. For package comparisons, compare package URLs and versions. Keep the original SBOM when you need its exact bytes or digest.
 
 ## Shared content
 
