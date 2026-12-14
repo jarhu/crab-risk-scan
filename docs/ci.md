@@ -8,7 +8,7 @@ For a walkthrough from a first local scan to a finding in a pull request, follow
 crab-risk-scan ci . --policy .crab/policy.json --exceptions .crab/exceptions.json --sbom
 ```
 
-> **Check the image before adopting a template.** As of 12 December 2026 the scanner and server tags for 0.3.2 are missing from GHCR ([#260](https://github.com/jarhu/crab-risk-scan/issues/260)). A PyPI upload alone cannot make a container template usable. Until a release passes [verification](#verifying-a-release), [build from a reviewed commit](guides/code-owners.md#8-add-crab-to-github-actions) and override the scanner image. For pre-commit, use the Python hook or set the Docker hook's entry to your own image.
+> **Check the image before adopting a template.** The v0.4.0 references below are candidate defaults. Use them only after the tag, release files and both public image indexes pass verification. As of 12 December 2026 the scanner and server tags for 0.3.2 are missing from GHCR ([#260](https://github.com/jarhu/crab-risk-scan/issues/260)). A PyPI upload alone cannot make a container template usable. Until a release passes [verification](#verifying-a-release), [build from a reviewed commit](guides/code-owners.md#8-add-crab-to-github-actions) and override the scanner image. For pre-commit, use the Python hook or set the Docker hook's entry to your own image.
 
 ## Usage
 
@@ -194,11 +194,12 @@ rm -rf /tmp/uv-venv
 
 | Input | Where |
 |---|---|
-| `python:3.13-slim`, `node:24-slim`, `docker/dockerfile:1.7` | `PYTHON_IMAGE`, `NODE_IMAGE` and `# syntax=` in both Dockerfiles |
-| `postgres:17-alpine` | `compose.yaml` |
+| `python:3.13-slim`, `docker/dockerfile:1.7` | `PYTHON_IMAGE` and `# syntax=` in both Dockerfiles |
+| `node:24-slim` | `NODE_IMAGE` in `server.Dockerfile` only |
+| `postgres:17-alpine` | `compose.yaml` and the PostgreSQL service in `test.yml` |
 | `tonistiigi/binfmt`, `moby/buildkit` | `setup-qemu-action` `image` and `setup-buildx-action` `driver-opts` in `release.yml` |
 
-All are pinned to the multi-arch index digest. To update one, read the digest from the registry, for example `docker buildx imagetools inspect node:24-slim`, and replace tag and digest together. The server image’s Node build stage uses this digest pin; the WebUI jobs outside Docker in `test.yml` and `release.yml` use `node-version: lts/*`, not the same pinned runtime. `tests/test_delivery.py` checks the image pins.
+These container images are pinned to the multi-arch index digest. To update one, read the digest from the registry, for example `docker buildx imagetools inspect node:24-slim`, and replace tag and digest together. The server image builds the WebUI with the pinned Node image. The WebUI jobs outside Docker in `test.yml` and `release.yml` select the current Node LTS with `node-version: lts/*`. `tests/test_delivery.py` checks the image pins.
 
 ### Verifying a release
 
