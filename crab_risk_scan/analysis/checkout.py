@@ -1,7 +1,8 @@
 """Revision identity of a checkout, read from `.git` as bounded untrusted files. Git is never run.
 
 HEAD is a claim made by the checkout. It is not verified against the work tree, so uncommitted
-changes are not detected here; subject.source_check rechecks each flagged span instead.
+changes are not detected here; subject.source_check rechecks each flagged span instead. The branch
+HEAD attaches to is read the same way.
 """
 import os
 import re
@@ -87,19 +88,24 @@ def _packed(git, name):
     return None
 
 
+def _head(root):
+    """(root/.git, the line of its HEAD), with None for the line unless .git is a real directory."""
+    git = os.path.join(os.fspath(root), ".git")
+    try:
+        if not stat.S_ISDIR(os.lstat(git).st_mode):
+            return git, None
+    except OSError:
+        return git, None
+    return git, _line(_read(git, ["HEAD"], HEAD_LIMIT))
+
+
 def read_head(root):
     """The 40- or 64-hex commit ID HEAD names in root/.git, or None.
 
     A `.git` file (gitdir pointer) or symlink is not followed. Symbolic refs resolve through a loose
     ref or packed-refs, at most four levels deep.
     """
-    git = os.path.join(os.fspath(root), ".git")
-    try:
-        if not stat.S_ISDIR(os.lstat(git).st_mode):
-            return None
-    except OSError:
-        return None
-    value = _line(_read(git, ["HEAD"], HEAD_LIMIT))
+    git, value = _head(root)
     for _ in range(5):
         if value is None:
             return None
@@ -113,6 +119,23 @@ def read_head(root):
         loose = _read(git, name.split("/"), HEAD_LIMIT)
         value = _line(loose) if loose is not None else _packed(git, name)
     return None
+
+
+def read_branch(root):
+    """The branch name HEAD attaches to in root/.git, such as `main` or `feature/x`, or None.
+
+    Only a direct `ref: refs/heads/<name>` counts; a detached HEAD, another ref namespace, a `.git`
+    file or symlink and an invalid or oversized HEAD give None. The name is checked as a ref, not as
+    a command-line argument: a caller that passes it on filters it further. The branch need not have
+    a commit yet; pair it with read_head when a revision must come from the same HEAD.
+    """
+    value = _head(root)[1]
+    if value is None or not value.startswith("ref:"):
+        return None
+    name = value[4:].strip(" ")
+    if not name.startswith("refs/heads/") or not _valid_ref(name):
+        return None
+    return name[len("refs/heads/"):]
 
 
 def same_revision(left, right):
