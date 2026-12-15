@@ -117,7 +117,7 @@ Gitleaks reports no severity. CRAB assigns one per rule ID and keeps `original_s
 | `generic-api-key` | medium |
 | Any other rule | high |
 
-Policy files can override a rule's severity with `rules.severity`, for example `"gitleaks/generic-api-key": "low"`.
+Policy files can override a rule's severity with `rules.severity`, for example `"gitleaks/generic-api-key": "low"`, or for some paths only with [`rules.scopes`](integrations.md#policy-exceptions-and-gates).
 
 ## Retained producer fields
 

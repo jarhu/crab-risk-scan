@@ -66,6 +66,8 @@ ARCHIVE = {"input": 1, "image_digest": DIGEST, "identity": "manifest", "platform
            "configuration": "complete", "packages": "complete", "secrets": "complete", "sbom": "skipped",
            "trust": {"verdict": "satisfied", "policy_sha256": FINGERPRINT, "evidence": [],
                      "signature": {"required": True, "outcome": "verified"}}}
+SCOPE_ROW = {"paths": ["tests/"], "disabled": ["bandit/B101"], "severity": [{"rule": "osv/*", "severity": "info"}],
+             "disabled_findings": 2, "severity_findings": 0}
 PATHS = [[{"ref": "app", "name": "app", "version": None}, {"ref": "w", "name": "widget", "version": "1.0.0"}]]
 # Each mutation of the fixture exercises a keyword or a JSON value comparison, with valid and invalid outcomes.
 MUTATIONS = {
@@ -156,6 +158,17 @@ MUTATIONS = {
                                                       "owner_source": None})),
     "owner_source 0": finding(0, change(ownership={"service": "no_path", "services": [], "owners": [],
                                                    "owner_source": 0})),
+    "rule scopes": lambda report: report["policy"].update(rule_scopes=[SCOPE_ROW, dict(SCOPE_ROW, paths=["a"])]),
+    "rule scope without a count": lambda report: report["policy"].update(rule_scopes=[{
+        key: value for key, value in SCOPE_ROW.items() if key != "severity_findings"}]),
+    "negative rule scope count": lambda report: report["policy"].update(rule_scopes=[dict(SCOPE_ROW,
+                                                                                         disabled_findings=-1)]),
+    "unexpected rule scope key": lambda report: report["policy"].update(rule_scopes=[dict(SCOPE_ROW, extra=1)]),
+    "rule scope without paths": lambda report: report["policy"].update(rule_scopes=[dict(SCOPE_ROW, paths=[])]),
+    "rule scope severity object": lambda report: report["policy"].update(rule_scopes=[dict(SCOPE_ROW, severity={
+        "osv/*": "info"})]),
+    "rule scope bogus level": lambda report: report["policy"].update(rule_scopes=[dict(SCOPE_ROW, severity=[
+        {"rule": "osv/*", "severity": "bogus"}])]),
     "several violations": lambda report: (report.pop("errors"), report["findings"][0].update(severity="bogus")),
 }
 
@@ -256,6 +269,21 @@ class SchemaTests(unittest.TestCase):
                 report["schema_version"] = 3
                 self.assertEqual(report_schema.mismatch(report), ("/findings/0/severity", "enum"))
 
+    def test_rule_scope_rows(self):
+        # Issue #156: every count is required and non-negative, and severity overrides use fixed keys.
+        for mutate, expected in ((lambda row: row.pop("severity_findings"), ("/policy/rule_scopes/0", "required")),
+                                 (lambda row: row.update(disabled_findings=-1),
+                                  ("/policy/rule_scopes/0/disabled_findings", "minimum")),
+                                 (lambda row: row.update(extra=1), ("/policy/rule_scopes/0", "additionalProperties")),
+                                 (lambda row: row["severity"][0].update(severity="bogus"),
+                                  ("/policy/rule_scopes/0/severity/0/severity", "enum"))):
+            report = copy.deepcopy(FIXTURE)
+            report["policy"]["rule_scopes"] = [copy.deepcopy(SCOPE_ROW)]
+            self.assertIsNone(report_schema.mismatch(report))
+            mutate(report["policy"]["rule_scopes"][0])
+            with self.subTest(expected=expected):
+                self.assertEqual(report_schema.mismatch(report), expected)
+
     def test_uniqueness_is_linear(self):
         # A pairwise comparison of 200,000 strings would not finish.
         report = copy.deepcopy(FIXTURE)
@@ -304,7 +332,9 @@ class DiagnosticTests(unittest.TestCase):
                        change(**{CANARY: CANARY}), finding(8, change(data_flow=[{"path": CANARY, "line": 1}])),
                        lambda report: report["findings"][1]["cvss"].update(**{CANARY: 1}),
                        change(errors=[{"reason": "x", CANARY: {CANARY: [CANARY]}}]),
-                       change(groups=[CANARY]), lambda report: report.pop("tool")):
+                       change(groups=[CANARY]), lambda report: report.pop("tool"),
+                       lambda report: report["policy"].update(rule_scopes=[dict(SCOPE_ROW, severity=[
+                           {"rule": CANARY, "severity": CANARY}])])):
             report = copy.deepcopy(FIXTURE)
             mutate(report)
             with self.subTest(mutate=mutate), self.assertRaises(ValueError) as caught:
