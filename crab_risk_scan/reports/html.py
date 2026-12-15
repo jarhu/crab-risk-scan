@@ -171,11 +171,11 @@ SCRIPT = r"""
     add(box, el("strong", null, p.headline));
     add(box, document.createTextNode(" Threshold: " + p.minimum_severity + ". Actionable findings: " +
       p.actionable + ". Suppressed: " + p.suppressed + "."));
+    if (p.note) { para(box, p.note); }
     if (p.violations.length) {
       var ul = add(box, el("ul"));
       p.violations.forEach(function (v) { add(ul, el("li", null, v)); });
     }
-    if (p.note) { para(box, p.note); }
   }
 
   function posture(parent) {

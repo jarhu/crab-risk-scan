@@ -877,9 +877,10 @@ class ScanTimePolicyTests(unittest.TestCase):
         note = summary.scan_time_note(summary.counts(report))
         technical = reports.render(report, "markdown", scan_time_policy=True).decode("utf-8")
         banner = technical[technical.index("> [!CAUTION]"):technical.index("## Summary")]
-        # The banner line stays as it was; the note follows the violations as its own paragraph.
-        self.assertIn("> **Policy failed.** Threshold: high. Actionable findings: 6. Suppressed: 2.\n", banner)
-        self.assertTrue(banner.endswith(f"\n>\n> {note}\n\n"), banner)
+        # The banner line stays as it was; the note follows it directly, before the violations it would
+        # otherwise trail, so the scan-time label stays next to the counts it qualifies.
+        self.assertIn("> **Policy failed.** Threshold: high. Actionable findings: 6. Suppressed: 2.\n"
+                      f">\n> {note}\n> - ", banner)
         self.assertIn("## Expired and stale exceptions\n\n" + summary.SCAN_TIME_LISTS + "\n\n", technical)
         self.assertIn("(1): Recorded at scan time. Renew or remove expired exceptions.", technical)
         executive = reports.render(report, "markdown", template="executive", scan_time_policy=True).decode("utf-8")
@@ -902,6 +903,10 @@ class ScanTimePolicyTests(unittest.TestCase):
         # The page script writes the same CRAB text as the Markdown and DOCX renderers.
         for text in (summary.SCAN_TIME_LISTS, summary.SCAN_TIME_PROFILES):
             self.assertIn(json.dumps(text), reports.html.SCRIPT)
+        # As in Markdown, the banner writes the note right after the counts and before the violations.
+        script = reports.html.SCRIPT
+        banner = script[script.index("function banner()"):script.index("function posture(")]
+        self.assertLess(banner.index("if (p.note)"), banner.index("if (p.violations.length)"))
 
     def test_docx_relabels_policy_fields_and_adds_the_note(self):
         try:
