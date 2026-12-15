@@ -335,7 +335,7 @@ crab-demo-inventory 1.0.0
 crab-demo-leaf 1.0.0
 ```
 
-Dashboards count each project's *posture scan*, not simply its newest scan. A job scan records no branch, so it counts for the default branch, and it replaces the posture scan only if it evaluated every producer that the posture scan evaluated. When the databases were missing, the incomplete scan became `latest_scan`, while the dashboard kept the earlier complete scan and explained why: `{"reasons":["missing_producers"],"missing_producers":["osv","trivy"]}`. See [dashboards](../api.md#dashboards).
+Dashboards count each project's *posture scan*, not simply its newest scan. The demo directory has no `.git`, so its job scan records no branch and counts for the default branch; a job scan of a Git checkout records the checkout's branch ([workers](../server.md#workers)). The job scan replaces the posture scan only if it evaluated every producer that the posture scan evaluated. When the databases were missing, the incomplete scan became `latest_scan`, while the dashboard kept the earlier complete scan and explained why: `{"reasons":["missing_producers"],"missing_producers":["osv","trivy"]}`. See [dashboards](../api.md#dashboards).
 
 The HTML report is a standalone file; the scan page in the WebUI offers the other formats. Sign out when you are done:
 

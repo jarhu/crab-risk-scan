@@ -764,14 +764,39 @@ def new_job(project_id, source, options, settings, schedule_id=None):
                created_at=utcnow(), schedule_id=schedule_id)
 
 
-def job_item(job, key, *, log=False):
+def job_scans(db, jobs):
+    """scan_id -> (status, error count) of the scans stored by jobs; the count is None while a scan is pending.
+
+    A job succeeds whenever the worker returns a report, so these show when its scan lost engines (#140).
+    """
+    ids = sorted({job.scan_id for job in jobs if job.scan_id is not None})
+    scans = {}
+    for batch in chunks(ids):
+        for scan_id, status, coverage in db.execute(select(Scan.id, Scan.status, Scan.coverage)
+                                                    .where(Scan.id.in_(batch))):
+            scans[scan_id] = (status, len(coverage.get("errors") or []) if coverage is not None else None)
+    return scans
+
+
+def job_items(db, rows):
+    """Job objects for (job, project key) pairs, loading their scans in one batch."""
+    rows = list(rows)
+    scans = job_scans(db, [job for job, _ in rows])
+    return [job_item(db, job, key, scans=scans) for job, key in rows]
+
+
+def job_item(db, job, key, *, log=False, scans=None):
     source = job.source
     if source["type"] in ("admin_path", "path"):
         source = {"type": "path", "path": source["path"]}
+    if scans is None:
+        scans = job_scans(db, [job])
+    scan_status, scan_errors = scans.get(job.scan_id, (None, None))
     item = {"id": job.id, "project": key, "status": job.status, "source": source, "options": job.options,
             "worker": job.worker, "attempts": job.attempts, "created_at": iso(job.created_at),
             "started_at": iso(job.started_at), "finished_at": iso(job.finished_at), "scan_id": job.scan_id,
-            "error": job.error, "schedule_id": job.schedule_id}
+            "scan_status": scan_status, "scan_errors": scan_errors, "error": job.error,
+            "schedule_id": job.schedule_id}
     if log:
         item["log"] = job.log
     return item

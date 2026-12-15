@@ -43,6 +43,7 @@ EXECUTIVE_KEYS = {"variant", "meta", "metaRows", "policy", "posture", "metrics",
 TECHNICAL_KEYS = {"variant", "meta", "metaRows", "policy", "posture", "frameworkHeaders", "frameworks",
                   "recommendations", "counts", "coverage", "coverage_complete", "comparison",
                   "exceptions", "errors", "inventory", "findings", "top", "priorityLimit", "labels", "profiles"}
+SCAN_TIME_POLICY_KEYS = {"scan_time", "note"}
 TECHNICAL_FINDING_KEYS = {"severity", "severityRank", "riskRank", "category", "categoryLabel", "kind", "kindLabel",
                           "rule", "title", "location", "message", "details", "signals", "status", "suppressed",
                           "fingerprint", "help", "search"}
@@ -359,6 +360,35 @@ class MarkdownTests(unittest.TestCase):
         self.assertNotIn("![", markdown)
         self.assertNotIn("|", markdown)
 
+    def test_checkov_catalogue_names_render_safely(self):
+        # Issue #141: catalogue names reach every renderer; CKV2_K8S_2's contains backticks and slashes.
+        from crab_risk_scan import runner
+        from crab_risk_scan.adapters import checkov
+        name = ("Granting `create` permissions to `nodes/proxy` or `pods/exec` sub resources allows potential "
+                "privilege escalation")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "rbac.yaml").touch()
+            row = {"check_id": "CKV2_K8S_2", "check_name": name, "file_path": "/rbac.yaml",
+                   "repo_file_path": "/rbac.yaml", "resource": "ClusterRole.default.demo", "file_line_range": [1, 4]}
+            hit, = checkov({"check_type": "kubernetes", "results": {"failed_checks": [row]}}, Path(tmp)).findings
+        self.assertIn(f"({name})", hit["message"])
+        report = load()
+        finding = by_rule(report, "CKV_AWS_24")
+        finding.update(rule="CKV2_K8S_2", framework="kubernetes", message=hit["message"], help_uri=hit["help_uri"])
+        text = reports.render(report, "markdown").decode("utf-8")
+        row = next(line for line in text.splitlines() if line.startswith("| Unknown | [checkov/CKV2"))
+        self.assertIn(r"\(Granting \`create\` permissions to \`nodes/proxy\` or \`pods/exec\` sub resources", row)
+        self.assertNotRegex(row, r"(?<!\\)`")
+        self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 10)
+        page = reports.render(report, "html").decode("utf-8")
+        self.assertIn(hit["message"], [f["message"] for f in crab_data(page)["findings"]])
+        self.assertNotIn("innerHTML", page)
+        for command in (runner.github_annotations(report, 50), runner.azure_annotations(report, 50)):
+            line, = (line for line in command if "CKV2_K8S_2" in line)
+            self.assertIn(hit["message"], line)
+            self.assertEqual(line.count("::"), 2 if line.startswith("::") else 0)
+            self.assertNotIn("\n", line)
+
     def test_framework_coverage_distinguishes_zero_from_skipped(self):
         report = framework_report()
         report["imports"][0]["frameworks"][1]["reason"] = "off|line\n<unsafe>"
@@ -435,37 +465,43 @@ class HtmlTests(unittest.TestCase):
 
     def test_executive_payload_covers_what_the_script_reads(self):
         reads = script_reads("executive")
-        data = crab_data(reports.render(load(), "html", template="executive").decode("utf-8"))
-        self.assertTrue({"findings", "top", "policy", "metrics", "labels"} <= set(reads))
-        self.assertEqual(set(reads), set(data))
-        for key, nested in reads.items():
-            with self.subTest(key=key):
-                if key == "findings":
-                    for finding in data["findings"]:
-                        self.assertEqual(set(finding), nested)
-                elif isinstance(data[key], dict):
-                    self.assertEqual(set(data[key]), nested)
-                elif isinstance(data[key], list) and nested:
-                    for item in data[key]:
-                        self.assertEqual(set(item), nested)
+        for flagged in (False, True):
+            data = crab_data(reports.render(load(), "html", template="executive",
+                                            scan_time_policy=flagged).decode("utf-8"))
+            self.assertTrue({"findings", "top", "policy", "metrics", "labels"} <= set(reads))
+            self.assertEqual(set(reads), set(data))
+            for key, nested in reads.items():
+                with self.subTest(key=key, flagged=flagged):
+                    if key == "findings":
+                        for finding in data["findings"]:
+                            self.assertEqual(set(finding), nested)
+                    elif isinstance(data[key], dict):
+                        expected = nested if flagged or key != "policy" else nested - SCAN_TIME_POLICY_KEYS
+                        self.assertEqual(set(data[key]), expected)
+                    elif isinstance(data[key], list) and nested:
+                        for item in data[key]:
+                            self.assertEqual(set(item), nested)
 
     def test_technical_payload_covers_what_the_script_reads(self):
         reads = script_reads("technical")
-        data = crab_data(reports.render(load(), "html").decode("utf-8"))
-        self.assertEqual(data["variant"], "technical")
-        self.assertEqual(set(data), TECHNICAL_KEYS)
-        self.assertEqual(data["priorityLimit"], reports.html.PRIORITY_LIMIT)
-        self.assertIsNotNone(data["inventory"])
-        self.assertTrue({"findings", "top", "priorityLimit", "counts", "coverage", "comparison", "exceptions",
-                         "errors", "inventory", "labels"} <= set(reads))
-        self.assertEqual(set(reads), set(data))
-        for key, nested in reads.items():
-            with self.subTest(key=key):
-                value = data[key]
-                items = value if isinstance(value, list) else [value]
-                for item in items:
-                    if isinstance(item, dict):
-                        self.assertLessEqual(nested, set(item))
+        for flagged in (False, True):
+            data = crab_data(reports.render(load(), "html", scan_time_policy=flagged).decode("utf-8"))
+            self.assertEqual(data["variant"], "technical")
+            self.assertEqual(set(data), TECHNICAL_KEYS)
+            self.assertEqual(data["priorityLimit"], reports.html.PRIORITY_LIMIT)
+            self.assertIsNotNone(data["inventory"])
+            self.assertTrue({"findings", "top", "priorityLimit", "counts", "coverage", "comparison", "exceptions",
+                             "errors", "inventory", "labels"} <= set(reads))
+            self.assertEqual(set(reads), set(data))
+            for key, nested in reads.items():
+                with self.subTest(key=key, flagged=flagged):
+                    value = data[key]
+                    items = value if isinstance(value, list) else [value]
+                    # Without the flag the script guards the scan-time keys, which stay out of the payload.
+                    expected = nested if flagged or key != "policy" else nested - SCAN_TIME_POLICY_KEYS
+                    for item in items:
+                        if isinstance(item, dict):
+                            self.assertLessEqual(expected, set(item))
 
     def test_technical_finding_views_exceptions_and_order(self):
         # script_reads() does not follow callback or helper parameters, so pin these fields directly.
@@ -815,6 +851,117 @@ class SummaryTests(unittest.TestCase):
         report["imports"][-1]["reason"] = "not_installed"
         self.assertFalse(summary.posture(report)["coverage_complete"])
         self.assertIn("coverage", [action["topic"] for action in summary.recommendations(report)])
+
+
+class ScanTimePolicyTests(unittest.TestCase):
+    """Server downloads label the stored gate result as recorded at scan time (#139)."""
+
+    def report(self):
+        report = load()
+        report["policy"]["expired_exceptions"] = [{"fingerprint": "synthexpired" + "b" * 52, "expires": "2026-01-01"}]
+        return report
+
+    def test_unflagged_model_and_outputs_carry_no_scan_time_text(self):
+        report = self.report()
+        model = summary.build(report, GENERATED_AT)
+        self.assertNotIn("scan_time", model["policy"])
+        self.assertNotIn("note", model["policy"])
+        self.assertEqual(model["policy"], summary.policy_summary(report))
+        self.assertEqual(model["recommendations"], summary.recommendations(report))
+        for template in ("technical", "executive"):
+            with self.subTest(template=template):
+                text = reports.render(report, "markdown", template=template).decode("utf-8")
+                self.assertNotIn("scan time", text)
+                data = crab_data(reports.render(report, "html", template=template).decode("utf-8"))
+                self.assertFalse(SCAN_TIME_POLICY_KEYS & set(data["policy"]))
+                self.assertNotIn("scan time", json.dumps(data))
+
+    def test_machine_formats_ignore_the_flag(self):
+        report = self.report()
+        for fmt in ("json", "sarif", "csv", "codequality", "vex"):
+            with self.subTest(fmt=fmt):
+                self.assertEqual(reports.render(report, fmt, generated_at=GENERATED_AT),
+                                 reports.render(report, fmt, generated_at=GENERATED_AT, scan_time_policy=True))
+
+    def test_note_gives_current_summary_counts_beside_the_stored_result(self):
+        report = self.report()
+        stored = copy.deepcopy(report["policy"])
+        model = summary.build(report, scan_time_policy=True)
+        self.assertEqual(report["policy"], stored)
+        counts = summary.counts(report)
+        self.assertTrue(model["policy"]["scan_time"])
+        self.assertEqual(model["policy"]["note"], summary.scan_time_note(counts))
+        self.assertIn(f"counts {counts['total']} open and {counts['suppressed']} suppressed",
+                      model["policy"]["note"])
+        self.assertEqual((model["policy"]["actionable"], model["policy"]["suppressed"]),
+                         (stored["actionable"], stored["suppressed"]))
+        texts = {action["topic"]: action["text"] for action in model["recommendations"]}
+        self.assertEqual(texts["expired"], "Recorded at scan time. " + summary.SIGNAL_RECOMMENDATIONS["expired"])
+        self.assertEqual(texts["stale"], "Recorded at scan time. " + summary.SIGNAL_RECOMMENDATIONS["stale"])
+        self.assertEqual(texts["secrets"], summary.CATEGORY_RECOMMENDATIONS["secrets"])
+
+    def test_markdown_labels_policy_and_exception_lists(self):
+        report = self.report()
+        note = summary.scan_time_note(summary.counts(report))
+        technical = reports.render(report, "markdown", scan_time_policy=True).decode("utf-8")
+        banner = technical[technical.index("> [!CAUTION]"):technical.index("## Summary")]
+        # The banner line stays as it was; the note follows it directly, before the violations it would
+        # otherwise trail, so the scan-time label stays next to the counts it qualifies.
+        self.assertIn("> **Policy failed.** Threshold: high. Actionable findings: 6. Suppressed: 2.\n"
+                      f">\n> {note}\n> - ", banner)
+        self.assertIn("## Expired and stale exceptions\n\n" + summary.SCAN_TIME_LISTS + "\n\n", technical)
+        self.assertIn("(1): Recorded at scan time. Renew or remove expired exceptions.", technical)
+        executive = reports.render(report, "markdown", template="executive", scan_time_policy=True).decode("utf-8")
+        self.assertIn(f">\n> {note}\n", executive)
+        self.assertIn("(1): Recorded at scan time. Remove stale exceptions.", executive)
+        report["policy"]["expired_exceptions"] = report["policy"]["stale_exceptions"] = []
+        technical = reports.render(report, "markdown", scan_time_policy=True).decode("utf-8")
+        self.assertIn(summary.SCAN_TIME_LISTS + "\n\nNo expired or stale exceptions.\n", technical)
+
+    def test_html_payload_and_script_label_the_stored_result(self):
+        report = self.report()
+        note = summary.scan_time_note(summary.counts(report))
+        executive = crab_data(reports.render(report, "html", template="executive",
+                                             scan_time_policy=True).decode("utf-8"))
+        self.assertEqual(set(executive["policy"]),
+                         {"status", "headline", "minimum_severity", "actionable", "suppressed", "violations", "note"})
+        self.assertEqual(executive["policy"]["note"], note)
+        technical = crab_data(reports.render(report, "html", scan_time_policy=True).decode("utf-8"))
+        self.assertEqual((technical["policy"]["scan_time"], technical["policy"]["note"]), (True, note))
+        # The page script writes the same CRAB text as the Markdown and DOCX renderers.
+        for text in (summary.SCAN_TIME_LISTS, summary.SCAN_TIME_PROFILES):
+            self.assertIn(json.dumps(text), reports.html.SCRIPT)
+        # As in Markdown, the banner writes the note right after the counts and before the violations.
+        script = reports.html.SCRIPT
+        banner = script[script.index("function banner()"):script.index("function posture(")]
+        self.assertLess(banner.index("if (p.note)"), banner.index("if (p.violations.length)"))
+
+    def test_docx_relabels_policy_fields_and_adds_the_note(self):
+        try:
+            import docx
+        except ImportError:
+            self.skipTest("python-docx is not installed")
+        report = self.report()
+        note = summary.scan_time_note(summary.counts(report))
+
+        def text(**options):
+            document = docx.Document(io.BytesIO(reports.render(report, "docx", **options)))
+            parts = [p.text for p in document.paragraphs]
+            for table in document.tables:
+                parts.extend(cell.text for row in table.rows for cell in row.cells)
+            return "\n".join(parts)
+
+        for template in ("technical", "executive"):
+            with self.subTest(template=template):
+                plain, labelled = text(template=template), text(template=template, scan_time_policy=True)
+                self.assertNotIn("scan time", plain)
+                self.assertIn(note, labelled)
+                self.assertIn("Actionable findings at scan time", labelled)
+                self.assertIn("Suppressed findings at scan time", labelled)
+                self.assertIn("Recorded at scan time. Remove stale exceptions.", labelled)
+        technical = text(scan_time_policy=True)
+        self.assertEqual(technical.count(note), 2)  # Executive summary and the policy section.
+        self.assertIn(summary.SCAN_TIME_LISTS + "\nExpired exceptions no longer suppress", technical)
 
 
 if __name__ == "__main__":

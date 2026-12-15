@@ -69,8 +69,13 @@ def _json(document):
 json_bytes = _json
 
 
-def render(report, fmt, *, template=None, generated_at=None):
-    """Render a report as bytes. Output is deterministic when generated_at is None."""
+def render(report, fmt, *, template=None, generated_at=None, scan_time_policy=False):
+    """Render a report as bytes. Output is deterministic when generated_at is None.
+
+    `scan_time_policy` labels the stored policy result in Markdown, HTML and DOCX as recorded at scan time
+    and adds the current summary counts beside it. The server sets it for downloads, whose findings carry
+    the current exceptions. Machine formats ignore it.
+    """
     if fmt not in FORMATS:
         raise ValueError(f"unsupported output format: {fmt}")
     template = check_template(fmt, template)
@@ -85,11 +90,14 @@ def render(report, fmt, *, template=None, generated_at=None):
     if fmt == "csv":
         return csv_report.render(report).encode("utf-8")
     if fmt == "markdown":
-        return markdown.render(report, template=template, generated_at=generated_at).encode("utf-8")
+        return markdown.render(report, template=template, generated_at=generated_at,
+                               scan_time_policy=scan_time_policy).encode("utf-8")
     if fmt == "html":
-        return html.render(report, template=template, generated_at=generated_at).encode("utf-8")
+        return html.render(report, template=template, generated_at=generated_at,
+                           scan_time_policy=scan_time_policy).encode("utf-8")
     from . import docx_report
-    return docx_report.render(report, template=template, generated_at=generated_at)
+    return docx_report.render(report, template=template, generated_at=generated_at,
+                              scan_time_policy=scan_time_policy)
 
 
 def template_for(fmt, template):

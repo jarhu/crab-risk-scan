@@ -544,7 +544,7 @@ def create_job(key: str, body: JobBody, request: Request, db=Depends(get_db),
     job.id = new_id(db, Job)
     db.add(job)
     db.commit()
-    return service.job_item(job, project.key)
+    return service.job_item(db, job, project.key)
 
 
 @router.get("/projects/{key}/jobs")
@@ -555,7 +555,7 @@ def list_project_jobs(key: str, status: str | None = Query(None), paging: Paging
     if status is not None:
         stmt = stmt.where(Job.status == status)
     jobs, total = paging.apply(db, stmt)
-    return {"items": [service.job_item(job, project.key) for job in jobs], "total": total}
+    return {"items": service.job_items(db, ((job, project.key) for job in jobs)), "total": total}
 
 
 # Schedules ------------------------------------------------------------------------------------

@@ -343,10 +343,11 @@ def same_target(base, head):
 
 def builtin_unevaluated(head):
     """True when a built-in family was skipped for a missing parser or partly unparsed (SQL in
-    another dialect): the scan holds no evidence for that family's findings."""
+    another dialect): the scan holds no evidence for that family's findings. A partial `python`
+    scope does not count: it leaves only CRAB-PY-001 unverified (python_unevaluated_rules)."""
     return (any(scope["status"] == "partial"
                 or (scope["status"] == "skipped" and scope["reasons"] != ["not_applicable"])
-                for scope in head.get("parser_coverage", {}).values())
+                for name, scope in head.get("parser_coverage", {}).items() if name != "python")
             or "parser_not_installed" in head.get("container_coverage", {}).get("compose", {})
             .get("reasons", []))
 
@@ -358,6 +359,14 @@ def dockerfile_unevaluated_rules(head):
     coverage = head.get("container_coverage") if isinstance(head, dict) else None
     scope = coverage.get("dockerfile") if isinstance(coverage, dict) else None
     return {"crab/CRAB-CTR-001"} if isinstance(scope, dict) and scope.get("status") == "partial" else set()
+
+
+def python_unevaluated_rules(head):
+    """CRAB-PY-001 when the head's Python scope is partial: a `.py` file the scanner could not parse may
+    still hold the finding. Reports and stored coverage without `parser_coverage.python` keep their result."""
+    parsers = head.get("parser_coverage") if isinstance(head, dict) else None
+    scope = parsers.get("python") if isinstance(parsers, dict) else None
+    return {"crab/CRAB-PY-001"} if isinstance(scope, dict) and scope.get("status") == "partial" else set()
 
 
 def credential_producers(report):
@@ -803,7 +812,8 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
         fixed, unverified = [], []
         # A configurable Compose rule or an opt-in check that the head did not run cannot show a fix.
         skipped = (disabled_rules | unevaluated_rules(base_report, report)
-                   | dockerfile_build.unevaluated_rules(report) | dockerfile_unevaluated_rules(report))
+                   | dockerfile_build.unevaluated_rules(report) | dockerfile_unevaluated_rules(report)
+                   | python_unevaluated_rules(report))
         for entry in missing:
             image = entry["fingerprint"] in image_fixed and f"{entry['producer']}/{entry['rule']}" not in skipped
             if entry["producer"] == runtime_bench.PRODUCER:
