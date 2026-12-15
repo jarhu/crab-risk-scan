@@ -22,6 +22,7 @@ from urllib.response import addinfourl
 
 from crab_risk_scan import worker as worker_module
 from crab_risk_scan.worker import Client, Heartbeat, JobError, Worker
+from analysis_fakes import OTHER_SHA, SHA, write_git_dir
 from test_engines import gone_within, kill_quietly
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,65 @@ class WorkerUnitTests(unittest.TestCase):
             with self.assertRaisesRegex(JobError, "invalid"):
                 self.worker.execute(job, Path(self.temp.name), None)
             run.assert_called_once()
+
+    def labels(self, options=None, source=None, directory=None):
+        """The --revision/--branch arguments a path job's scan command carries, from a fresh workdir."""
+        source = source or {"type": "path", "path": str(directory or self.root / "demo"), "scope": "worker"}
+        work = Path(tempfile.mkdtemp(dir=self.temp.name))
+        with mock.patch.object(self.worker, "run_scan", side_effect=JobError("stop")) as run:
+            with self.assertRaisesRegex(JobError, "stop"):
+                self.worker.execute({"source": source, "options": options or {}}, work, None)
+        command = run.call_args.args[0]
+        return [arg for index, arg in enumerate(command)
+                if arg in ("--revision", "--branch") or command[index - 1] in ("--revision", "--branch")]
+
+    def test_path_labels_come_from_the_checkout(self):
+        demo = self.root / "demo"
+        self.assertEqual(self.labels(), [])
+        git = write_git_dir(demo)
+        self.assertEqual(self.labels(), ["--revision", SHA, "--branch", "main"])
+        (git / "refs/heads/main").unlink()
+        write_git_dir(demo, OTHER_SHA, packed=True)
+        self.assertEqual(self.labels(), ["--revision", OTHER_SHA, "--branch", "main"])
+        write_git_dir(demo, branch="feature/x")
+        self.assertEqual(self.labels(), ["--revision", SHA, "--branch", "feature/x"])
+        # Explicit labels win per field; the other field still comes from HEAD.
+        self.assertEqual(self.labels({"branch": "release/x"}), ["--revision", SHA, "--branch", "release/x"])
+        self.assertEqual(self.labels({"revision": "abc123"}), ["--revision", "abc123", "--branch", "feature/x"])
+        write_git_dir(demo, detached=True)
+        self.assertEqual(self.labels(), ["--revision", SHA])
+        # A branch name that is no safe label is dropped without failing the job; the revision stays.
+        for name in ("-x", "a" * 200 + "/" + "b" * 60):
+            with self.subTest(name=name[:8]):
+                (git / "HEAD").write_text("ref: refs/heads/" + name + "\n", encoding="ascii", newline="\n")
+                (git / "refs/heads" / name).parent.mkdir(parents=True, exist_ok=True)
+                (git / "refs/heads" / name).write_text(SHA + "\n", encoding="ascii", newline="\n")
+                self.assertEqual(self.labels(), ["--revision", SHA])
+        # An unborn branch has no commit, so the scan carries neither label from it.
+        (git / "HEAD").write_text("ref: refs/heads/unborn\n", encoding="ascii", newline="\n")
+        self.assertEqual(self.labels(), [])
+        # Only the job directory's own .git counts: a subdirectory of a checkout gets no labels.
+        write_git_dir(demo)
+        (demo / "sub").mkdir()
+        self.assertEqual(self.labels(directory=demo / "sub"), [])
+        self.assertEqual(self.labels(source={"type": "project_path", "path": str(demo / "sub"), "root": str(demo)}), [])
+        self.assertEqual(self.labels(source={"type": "project_path", "path": str(demo), "root": str(demo)}),
+                         ["--revision", SHA, "--branch", "main"])
+
+    def test_path_labels_ignore_git_files_and_symlinks(self):
+        real = self.root / "real"
+        write_git_dir(real)
+        pointer = self.root / "pointer"
+        pointer.mkdir()
+        (pointer / ".git").write_text("gitdir: " + str(real / ".git") + "\n", encoding="ascii", newline="\n")
+        self.assertEqual(self.labels(directory=pointer), [])
+        linked = self.root / "linked"
+        linked.mkdir()
+        try:
+            os.symlink(real / ".git", linked / ".git", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks are not supported here")
+        self.assertEqual(self.labels(directory=linked), [])
 
     def test_path_sources_are_confined(self):
         self.assertEqual(self.worker.resolve_path(str(self.root / "demo")), self.root / "demo")
