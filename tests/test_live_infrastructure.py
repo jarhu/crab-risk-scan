@@ -58,6 +58,22 @@ class InfrastructureTests(unittest.TestCase):
             singletons = {g["observations"][0] for g in report["groups"] if len(g["observations"]) == 1}
             self.assertTrue(all(h["fingerprint"] in singletons for h in overlapping))
 
+    def test_dockerfile_name_variants(self):
+        # Issue #143: Containerfile gets the native check only; pinned Checkov reads lowercase *.dockerfile.
+        text = 'FROM busybox:1.36\nUSER root\nHEALTHCHECK CMD ["true"]\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            for name in ("Containerfile", "lower.dockerfile"):
+                (target / name).write_text(text)
+            report = engine_run(self, target, "checkov", 1)
+            hits = report["findings"]
+            self.assertEqual({(h["path"], h["line"]) for h in hits if h["rule"] == "CRAB-CTR-001"},
+                             {("Containerfile", 2), ("lower.dockerfile", 2)})
+            self.assertEqual({(h["path"], h["line"]) for h in hits if h["rule"] == "CKV_DOCKER_8"},
+                             {("lower.dockerfile", 2)})
+            rows = {row["framework"]: row for row in report["imports"][0]["frameworks"]}
+            self.assertEqual(rows["dockerfile"]["status"], "complete")
+
     def test_terraform_powershell_and_redacted_secret(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "src"
