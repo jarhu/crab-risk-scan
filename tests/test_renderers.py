@@ -360,6 +360,35 @@ class MarkdownTests(unittest.TestCase):
         self.assertNotIn("![", markdown)
         self.assertNotIn("|", markdown)
 
+    def test_checkov_catalogue_names_render_safely(self):
+        # Issue #141: catalogue names reach every renderer; CKV2_K8S_2's contains backticks and slashes.
+        from crab_risk_scan import runner
+        from crab_risk_scan.adapters import checkov
+        name = ("Granting `create` permissions to `nodes/proxy` or `pods/exec` sub resources allows potential "
+                "privilege escalation")
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "rbac.yaml").touch()
+            row = {"check_id": "CKV2_K8S_2", "check_name": name, "file_path": "/rbac.yaml",
+                   "repo_file_path": "/rbac.yaml", "resource": "ClusterRole.default.demo", "file_line_range": [1, 4]}
+            hit, = checkov({"check_type": "kubernetes", "results": {"failed_checks": [row]}}, Path(tmp)).findings
+        self.assertIn(f"({name})", hit["message"])
+        report = load()
+        finding = by_rule(report, "CKV_AWS_24")
+        finding.update(rule="CKV2_K8S_2", framework="kubernetes", message=hit["message"], help_uri=hit["help_uri"])
+        text = reports.render(report, "markdown").decode("utf-8")
+        row = next(line for line in text.splitlines() if line.startswith("| Unknown | [checkov/CKV2"))
+        self.assertIn(r"\(Granting \`create\` permissions to \`nodes/proxy\` or \`pods/exec\` sub resources", row)
+        self.assertNotRegex(row, r"(?<!\\)`")
+        self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), 10)
+        page = reports.render(report, "html").decode("utf-8")
+        self.assertIn(hit["message"], [f["message"] for f in crab_data(page)["findings"]])
+        self.assertNotIn("innerHTML", page)
+        for command in (runner.github_annotations(report, 50), runner.azure_annotations(report, 50)):
+            line, = (line for line in command if "CKV2_K8S_2" in line)
+            self.assertIn(hit["message"], line)
+            self.assertEqual(line.count("::"), 2 if line.startswith("::") else 0)
+            self.assertNotIn("\n", line)
+
     def test_framework_coverage_distinguishes_zero_from_skipped(self):
         report = framework_report()
         report["imports"][0]["frameworks"][1]["reason"] = "off|line\n<unsafe>"

@@ -307,7 +307,8 @@ def syntax(text):
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             return ast.parse(text), None
-    except RecursionError:
+    except (RecursionError, MemoryError):
+        # Nesting too deep for this interpreter's parser ("Parser stack overflowed" is a MemoryError).
         return None, "recursion_limit"
     except (SyntaxError, ValueError):
         return None, "syntax_error"
