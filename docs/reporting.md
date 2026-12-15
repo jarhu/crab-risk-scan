@@ -469,6 +469,8 @@ Credential findings (category `secrets`, Bandit B105, B106 and B107, and `crab/C
 
 The field holds no key material or source text. `scan` prints the same statement as a warning on stderr, and the `ci` console summary adds a `Credential identity:` line. Reports without the field had either no credential findings without an identity or were produced by an older CRAB.
 
+When a valid key gave at least one credential finding an identity, the report also carries top-level `credential_key_id`: 64 hexadecimal characters, an HMAC-SHA256 of a fixed constant under the key. It reveals neither the key nor source text and is equal for reports scanned with the same key. `--new-since`, server compare and finding history use it to decide whether a missing credential was fixed. Image secret findings are not keyed and do not affect this decision. Reports from an older CRAB omit it.
+
 ## Consumer notes
 
 | Platform | Use |
