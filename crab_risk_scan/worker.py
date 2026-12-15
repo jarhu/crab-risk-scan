@@ -506,9 +506,8 @@ class Worker:
         """
         # Imported here: the CLI imports this module at every start, and a scan loads no analysis module.
         from .analysis import checkout
-        revision = checkout.read_head(directory)
-        branch = checkout.read_branch(directory) if revision else None
-        return revision, branch if branch and valid_snapshot_label("branch", branch) else None
+        revision, branch = checkout.read_head_and_branch(directory)
+        return revision, branch if revision and branch and valid_snapshot_label("branch", branch) else None
 
     def execute(self, job, workdir, heartbeat):
         source, options = job.get("source") or {}, job.get("options") or {}

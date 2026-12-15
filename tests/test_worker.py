@@ -120,6 +120,23 @@ class WorkerUnitTests(unittest.TestCase):
             self.skipTest("symlinks are not supported here")
         self.assertEqual(self.labels(directory=linked), [])
 
+    def test_path_labels_pair_revision_and_branch_from_one_head(self):
+        from crab_risk_scan.analysis import checkout
+        demo = self.root / "demo"
+        write_git_dir(demo, OTHER_SHA, branch="feat")
+        write_git_dir(demo)
+        head = checkout._head
+
+        def switch_after_read(root):
+            # The checkout moves to another branch right after HEAD has been read.
+            result = head(root)
+            write_git_dir(demo, OTHER_SHA, branch="feat")
+            return result
+
+        with mock.patch.object(checkout, "_head", side_effect=switch_after_read) as read:
+            self.assertEqual(self.labels(), ["--revision", SHA, "--branch", "main"])
+        read.assert_called_once()
+
     def test_path_sources_are_confined(self):
         self.assertEqual(self.worker.resolve_path(str(self.root / "demo")), self.root / "demo")
         for path in (str(self.root / "demo" / ".." / ".."), "relative", str(self.root / "missing")):

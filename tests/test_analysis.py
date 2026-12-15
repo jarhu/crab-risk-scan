@@ -166,8 +166,13 @@ class AnalysisContractTests(unittest.TestCase):
         # An unborn branch has a name but no commit; read_head tells the two apart.
         (git / "HEAD").write_text("ref: refs/heads/unborn\n", encoding="ascii", newline="\n")
         self.assertEqual((checkout.read_branch(self.root), checkout.read_head(self.root)), ("unborn", None))
+        self.assertEqual(checkout.read_head_and_branch(self.root), (None, "unborn"))
         (git / "HEAD").write_bytes(b"ref: refs/heads/main\r\n")
         self.assertEqual(checkout.read_branch(self.root), "main")
+        self.assertEqual(checkout.read_head_and_branch(self.root), (SHA, "main"))
+        (git / "HEAD").write_text(SHA + "\n", encoding="ascii", newline="\n")
+        self.assertEqual(checkout.read_head_and_branch(self.root), (SHA, None))
+        (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="ascii", newline="\n")
         # The name is a valid ref but not yet a safe argument; the worker filters it further.
         (git / "HEAD").write_text("ref: refs/heads/-x\n", encoding="ascii", newline="\n")
         self.assertEqual(checkout.read_branch(self.root), "-x")
