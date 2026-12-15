@@ -23,6 +23,20 @@ class PythonEncoding(unittest.TestCase):
             self.assertRegex(strict["errors"][0]["reason"], re.compile(r"^SyntaxError(\.line-\d+)?$"))
             self.assertNotIn("SYNTHETIC_CANARY", str(strict))
 
+    def test_declared_encoding_offsets_count_file_bytes(self):
+        # Sonnet review of #142: ast counts columns in its UTF-8 re-encoding, the file has one byte per character.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = b'x = "\xe9\xe9"; import ssl; '
+            call = b"ssl._create_unverified_context()"
+            (root / "app.py").write_bytes(b"# coding: latin-1\n" + prefix + call + b"\n")
+            [hit] = scan(root)["findings"]
+            self.assertEqual((hit["line"], hit["byte_offset"], hit["end_byte_offset"]),
+                             (2, len(prefix), len(prefix) + len(call)))
+            (root / "app.py").write_bytes(b"# coding: utf-8\n" + 'x = "éé"; import ssl; '.encode() + call + b"\n")
+            [hit] = scan(root)["findings"]
+            self.assertEqual(hit["byte_offset"], len('x = "éé"; import ssl; '.encode()))
+
     def test_latin1_cookie(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
