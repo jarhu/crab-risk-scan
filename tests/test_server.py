@@ -1153,6 +1153,37 @@ class JobTests(ServerCase):
         self.assertEqual((detail["status"], detail["scan_id"]), ("cancelled", None))
         self.assertEqual(self.ok("GET", "/projects/demo/scans")["total"], 0)
 
+    def test_checkout_branch_starts_a_new_history_stream(self):
+        """Migration (#138): job scans stored without a branch and the first one with it form two streams."""
+        from crab_risk_scan.server.db import HistoryStream, Scan
+        scans = []
+        for branch in (None, "main"):
+            job = self.job()
+            self.claim()
+            report = fixture()
+            report["branch"] = branch
+            scans.append(self.ok("POST", f"/jobs/{job['id']}/complete", self.worker,
+                                 json={"report": report, "worker": "w1"})["scan_id"])
+        old, new = scans
+        self.assertEqual([item["id"] for item in self.ok("GET", "/projects/demo/scans?branch=main")["items"]], [new])
+        self.assertEqual(self.ok("GET", "/projects/demo/scans")["total"], 2)
+        findings = self.ok("GET", "/projects/demo/findings")
+        with self.app.state.sessions() as db:
+            streams = dict(db.execute(select(Scan.id, Scan.stream_id).where(Scan.id.in_(scans))).all())
+            self.assertNotEqual(streams[old], streams[new])
+            self.assertEqual(db.scalar(select(HistoryStream.branch).where(HistoryStream.id == streams[new])), "main")
+        # Each finding is listed once per stream until the old stream's scans are deleted.
+        once = len({item["fingerprint"] for item in findings["items"]})
+        self.assertGreater(once, 0)
+        self.assertEqual(findings["total"], 2 * once)
+        self.assertEqual(self.ok("GET", "/projects/demo/remediation")["total"], 2 * once)
+        self.assertEqual(self.ok("GET", "/projects/demo/findings?branch=main")["total"], once)
+        self.ok("DELETE", f"/scans/{old}", status=204)
+        with self.app.state.sessions() as db:
+            self.assertIsNone(db.get(HistoryStream, streams[old]))
+        self.assertEqual(self.ok("GET", "/projects/demo/findings")["total"], once)
+        self.assertEqual(self.ok("GET", "/projects/demo/remediation")["total"], once)
+
     def test_invalid_report_fails_the_job(self):
         job = self.job()
         self.claim()
