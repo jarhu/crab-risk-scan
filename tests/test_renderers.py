@@ -824,7 +824,6 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("coverage", [action["topic"] for action in summary.recommendations(report)])
 
 
-
 class ScanTimePolicyTests(unittest.TestCase):
     """Server downloads label the stored gate result as recorded at scan time (#139)."""
 
