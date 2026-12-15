@@ -21,9 +21,9 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 
 ## Reproducing report output
 
-With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
+With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time as `YYYY-MM-DDTHH:MM:SSZ`, the same form as `ci` and the server, for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
 
-Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. See [server reporting](server.md#triage-and-reports).
+Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. Markdown, HTML and DOCX downloads label that result, its expired and stale exception lists, the matching recommendations and, in Markdown and HTML, the policy profile results as recorded at scan time. A note beside the policy result gives the open and suppressed counts under the current exceptions, as in the summary. The JSON download keeps the stored `policy` block and SARIF the run's `properties.policyStatus`, both unchanged. See [server reporting](server.md#triage-and-reports).
 
 Syft generates the SBOM separately. Even with identical inputs, expect these fields to vary between runs or checkouts.
 

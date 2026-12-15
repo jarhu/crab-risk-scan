@@ -376,6 +376,18 @@ class ProfileTests(unittest.TestCase):
         executive = markdown.render(report, template="executive")
         self.assertNotIn("Policy profiles", executive)
 
+    def test_server_downloads_label_profile_results_as_recorded_at_scan_time(self):
+        from crab_risk_scan.reports import summary
+        self.files()
+        report = self.report()
+        self.assertNotIn("scan time", markdown.render(report))
+        labelled = markdown.render(report, scan_time_policy=True)
+        self.assertIn("## Policy profiles\n\n" + summary.SCAN_TIME_PROFILES + "\n\n### Synthetic profile\n", labelled)
+        data = json.loads(re.search(r'id="crab-data">(.*?)</script>',
+                                    html.render(report, scan_time_policy=True)).group(1))
+        self.assertTrue(data["policy"]["scan_time"])
+        self.assertIn(json.dumps(summary.SCAN_TIME_PROFILES), html.SCRIPT)
+
     def test_default_report_is_unchanged_without_profiles(self):
         self.files()
         plain = self.report(profiles=[])
