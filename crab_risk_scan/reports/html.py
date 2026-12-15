@@ -171,6 +171,7 @@ SCRIPT = r"""
     add(box, el("strong", null, p.headline));
     add(box, document.createTextNode(" Threshold: " + p.minimum_severity + ". Actionable findings: " +
       p.actionable + ". Suppressed: " + p.suppressed + "."));
+    if (p.note) { para(box, p.note); }
     if (p.violations.length) {
       var ul = add(box, el("ul"));
       p.violations.forEach(function (v) { add(ul, el("li", null, v)); });
@@ -361,6 +362,7 @@ SCRIPT = r"""
     }
     add(s, el("h3", null, "Expired and stale exceptions"));
     var p = data.policy;
+    if (p.scan_time) { para(s, "Recorded at scan time. The current exceptions can differ.", "muted"); }
     if (p.expired_exceptions.length) {
       add(s, table(["Expired fingerprint", "Expired"], p.expired_exceptions.map(function (e) {
         return [el("span", "mono", e.fingerprint), e.expires];
@@ -417,6 +419,9 @@ SCRIPT = r"""
   function profiles() {
     if (!data.profiles.length) { return; }
     var s = section("Policy profiles");
+    if (data.policy.scan_time) {
+      para(s, "Profile results were recorded at scan time and do not reflect later exceptions.", "muted");
+    }
     data.profiles.forEach(function (p) {
       add(s, el("h3", null, p.title));
       var meta = add(s, el("p"));
@@ -619,7 +624,8 @@ def executive_payload(model):
     return {
         "meta": {key: model["meta"][key] for key in ("target", "tool", "tool_version")},
         "policy": {key: model["policy"][key]
-                   for key in ("status", "headline", "minimum_severity", "actionable", "suppressed", "violations")},
+                   for key in ("status", "headline", "minimum_severity", "actionable", "suppressed", "violations",
+                               "note") if key in model["policy"]},
         "posture": {key: model["posture"][key] for key in ("rating", "label", "description")},
         "metrics": metrics,
         "findings": views,
@@ -629,9 +635,9 @@ def executive_payload(model):
     }
 
 
-def payload(report, variant, generated_at):
+def payload(report, variant, generated_at, scan_time_policy=False):
     """The JSON the page script reads; the executive variant gets only what its branch renders."""
-    model = summary.build(report, generated_at)
+    model = summary.build(report, generated_at, scan_time_policy=scan_time_policy)
     meta = model["meta"]
     meta_rows = [["Target", meta["target"], False]]
     if meta["repository"]:
@@ -665,9 +671,9 @@ def payload(report, variant, generated_at):
     return data
 
 
-def render(report, *, template="technical", generated_at=None):
+def render(report, *, template="technical", generated_at=None, scan_time_policy=False):
     variant = "executive" if template == "executive" else "technical"
-    data = embed_json(payload(report, variant, generated_at))
+    data = embed_json(payload(report, variant, generated_at, scan_time_policy))
     policy = (f"default-src 'none'; script-src '{csp_hash(SCRIPT)}'; style-src '{csp_hash(STYLE)}'; "
               "img-src 'none'; base-uri 'none'; form-action 'none'")
     heading = "Security summary" if variant == "executive" else "CRAB security report"

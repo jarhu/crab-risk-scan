@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from crab_risk_scan.adapters import checkov, gitleaks, sarif, trivy
-from crab_risk_scan import runner
+from crab_risk_scan import adapters, runner
 from crab_risk_scan.evidence import assign_fingerprints, credential_identity_summary, purl_key
 from test_reports import cli, validate
 
@@ -287,6 +287,93 @@ class ArchitectureTests(unittest.TestCase):
         doc = self.collect(1, "--checkov", report)
         self.assertEqual(doc["imports"][0]["status"], "imported")
         self.assertEqual(len(doc["findings"]), 5)
+
+    def test_checkov_catalogue_names_and_links(self):
+        # Issue #141: name the check and link its source only from CRAB's catalogue of the pinned release.
+        base = "https://github.com/bridgecrewio/checkov/blob/3.2.495/checkov/"
+        gha_1 = "Ensure top-level permissions are not set to write-all"
+        k8s_21 = "The default namespace should not be used"
+        gha_link = base + "github_actions/checks/graph_checks/ReadOnlyTopLevelPermissions.json"
+
+        def run(framework, check, lines=(1, 1), path="infra/x.yml", **extra):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).touch()
+            resource = f"/{path}." if framework == "dockerfile" else "demo.resource"
+            row = dict({"check_id": check, "file_path": f"/{path}", "repo_file_path": f"/{path}",
+                        "resource": resource, "file_line_range": list(lines)}, **extra)
+            hit, = checkov({"check_type": framework, "results": {"failed_checks": [row]}}, self.root).findings
+            return hit
+
+        hit = run("github_actions", "CKV2_GHA_1", (0, 1), check_name=gha_1)
+        self.assertEqual(hit["message"], f"Review checkov rule CKV2_GHA_1 ({gha_1}) at the reported location.")
+        self.assertEqual(hit["help_uri"], gha_link)
+        self.assertEqual((hit["severity"], hit["original_severity"], hit["line"]), ("unknown", "unknown", None))
+        hit = run("dockerfile", "CKV_DOCKER_2", path="Dockerfile",
+                  check_name="Ensure that HEALTHCHECK instructions have been added to container images")
+        self.assertEqual(hit["help_uri"], base + "dockerfile/checks/HealthcheckExists.py")
+        self.assertIn("(Ensure that HEALTHCHECK instructions have been added to container images)", hit["message"])
+        # Upstream names can end in a space or a period; the message drops both.
+        hit = run("github_actions", "CKV_GHA_7", check_name="The build output cannot be affected by user parameters "
+                  "other than the build entry point and the top-level source location. GitHub Actions "
+                  "workflow_dispatch inputs MUST be empty. ")
+        self.assertTrue(hit["message"].endswith(" inputs MUST be empty) at the reported location."), hit["message"])
+
+        generic = "Review checkov rule {} at the reported location."
+        fallbacks = {"canary": ("terraform", "CKV_AWS_24", {"check_name": "SYNTHETIC_CANARY <img src=x>\u0007"}),
+                     "long": ("terraform", "CKV_AWS_24", {"check_name": "x" * 10_000}),
+                     "integer": ("terraform", "CKV_AWS_24", {"check_name": 7}),
+                     "null": ("terraform", "CKV_AWS_24", {"check_name": None}),
+                     "absent": ("terraform", "CKV_AWS_24", {}),
+                     "custom": ("terraform", "CKV_CUSTOM_1", {"check_name": gha_1}),
+                     "other framework": ("terraform", "CKV_AWS_19", {
+                         "check_name": "Ensure the S3 bucket has server-side-encryption enabled"}),
+                     "sca": ("sca_package", "CKV_CUSTOM_1", {"check_name": gha_1}),
+                     "json alias": ("terraform_json", "CKV_GHA_1", {"check_name": gha_1})}
+        self.assertTrue(run("cloudformation", "CKV_AWS_19", check_name=fallbacks["other framework"][2]["check_name"])
+                        .get("help_uri", "").startswith(base + "cloudformation/"))
+        for label, (framework, check, extra) in fallbacks.items():
+            with self.subTest(fallback=label):
+                hit = run(framework, check, **extra)
+                self.assertEqual(hit["message"], generic.format(check))
+                self.assertNotIn("help_uri", hit)
+
+        with self.subTest("a valid guideline wins"):
+            hit = run("github_actions", "CKV2_GHA_1", check_name=gha_1, guideline="https://docs.example.test/gha-1")
+            self.assertEqual(hit["help_uri"], "https://docs.example.test/gha-1")
+            self.assertIn(gha_1, hit["message"])
+        with self.subTest("an invalid guideline falls back"):
+            hit = run("github_actions", "CKV2_GHA_1", check_name=gha_1, guideline="not a url")
+            self.assertEqual(hit["help_uri"], gha_link)
+        for framework in ("helm", "kustomize", "kubernetes"):
+            with self.subTest(alias=framework):
+                hit = run(framework, "CKV_K8S_21", check_name=k8s_21)
+                self.assertEqual(hit["help_uri"], base + "kubernetes/checks/resource/k8s/DefaultNamespace.py")
+        with self.subTest(alias="terraform_plan"):
+            hit = run("terraform_plan", "CKV_AWS_19",
+                      check_name="Ensure all data stored in the S3 bucket is securely encrypted at rest")
+            self.assertTrue(hit["help_uri"].startswith(base + "terraform/"), hit["help_uri"])
+        with self.subTest("the duplicate terraform ID keeps both names"):
+            links = {run("terraform", "CKV_NCP_22", check_name=name)["help_uri"] for name in (
+                "Ensure a route table for the public subnets is created.",
+                "Ensure NKS control plane logging enabled for all log types")}
+            self.assertEqual(len(links), 2)
+
+        # A missing or corrupt catalogue only loses names and links; the report still imports.
+        self.addCleanup(adapters._checkov_catalog.cache_clear)
+        for label, patch in (("missing", {"side_effect": OSError("absent")}), ("not JSON", {"return_value": "x"}),
+                             ("list", {"return_value": "[]"}),
+                             ("shape", {"return_value": json.dumps({"checkov": "3.2.495", "frameworks": []})}),
+                             ("version", {"return_value": json.dumps({"checkov": "../x", "frameworks": {}})}),
+                             ("entries", {"return_value": json.dumps({"checkov": "3.2.495", "frameworks": {
+                                 "github_actions": {"CKV2_GHA_1": [gha_1, [gha_1], [gha_1, "checkov/../x.py"], [gha_1, 7], [7, "checkov/x.py"]]}}})})):
+            with self.subTest(catalogue=label):
+                adapters._checkov_catalog.cache_clear()
+                with mock.patch.object(Path, "read_text", **patch):
+                    adapters._checkov_catalog()
+                hit = run("github_actions", "CKV2_GHA_1", check_name=gha_1)
+                self.assertEqual((hit["message"], hit.get("help_uri")), (generic.format("CKV2_GHA_1"), None))
+        adapters._checkov_catalog.cache_clear()
+        self.assertIn(gha_1, run("github_actions", "CKV2_GHA_1", check_name=gha_1)["message"])
 
     def test_trivy_accepts_a_git_working_tree(self):
         # Issue #102: `trivy fs` on a Git checkout labels the document "repository".

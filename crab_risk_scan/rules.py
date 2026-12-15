@@ -1,6 +1,9 @@
 """Trusted built-in rules. Each check receives text, never a running application."""
 import ast
+import codecs
+import io
 import re
+import tokenize
 import warnings
 from dataclasses import dataclass
 
@@ -16,19 +19,49 @@ class Hit:
     end_line: int | None = None
 
 
+def _file_offsets(source):
+    """Map ast's UTF-8 column offsets to the file's bytes for a non-UTF-8 coding declaration.
+
+    Returns None when the offsets are already file bytes, else a function (line, col) -> int or None."""
+    if not isinstance(source, bytes):
+        return None
+    try:
+        encoding = codecs.lookup(tokenize.detect_encoding(io.BytesIO(source).readline)[0]).name
+        if encoding in ("utf-8", "utf-8-sig"):
+            return None
+        lines = re.split(r"\r\n|\r|\n", source.decode(encoding))
+    except (SyntaxError, LookupError, ValueError):
+        return lambda line, col: None
+
+    def convert(line, col):
+        try:
+            prefix = lines[line - 1].encode("utf-8")[:col].decode("utf-8")
+            return len(prefix.encode(encoding))
+        except (IndexError, ValueError):
+            return None
+    return convert
+
+
 def python_tls(source):
     # Invalid escapes warn with the offending source text; warnings must not reach stderr.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         tree = ast.parse(source)
+    convert = _file_offsets(source)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         owner = node.func.value
         if isinstance(owner, ast.Name) and owner.id == "ssl" and node.func.attr == "_create_unverified_context":
+            start, end = node.col_offset, node.end_col_offset
+            if convert:
+                start = convert(node.lineno, start)
+                end = convert(node.end_lineno, end) if start is not None else None
+                if end is None:
+                    start = None
             yield Hit("CRAB-PY-001", node.lineno, "medium",
                       "Review use of an unverified TLS context. Prefer ssl.create_default_context().",
-                      node.col_offset, node.end_col_offset, node.end_lineno)
+                      start, end, node.end_lineno)
 
 
 def is_dockerfile(path):

@@ -65,6 +65,9 @@ def policy_lines(model):
                 "incomplete": "Scan incomplete. Errors occurred, so the result is not conclusive."}[status]
     lines = [f"> [!{marker}]", f"> **{headline}** Threshold: {esc(policy['minimum_severity'])}. "
              f"Actionable findings: {policy['actionable']}. Suppressed: {policy['suppressed']}."]
+    if policy.get("note"):
+        # Right after the counts it qualifies, so a long violation list cannot separate them.
+        lines += [">", f"> {esc(policy['note'])}"]
     for text in policy["violations"]:
         lines.append(f"> - {esc(text)}")
     return lines + [""]
@@ -230,7 +233,7 @@ def exception_lines(model):
 
 def stale_lines(model):
     policy = model["policy"]
-    lines = []
+    lines = [summary.SCAN_TIME_LISTS, ""] if policy.get("scan_time") else []
     if policy["expired_exceptions"]:
         lines += ["Expired exceptions no longer suppress their findings:", ""]
         lines += table(["Fingerprint", "Expired"],
@@ -238,7 +241,9 @@ def stale_lines(model):
     if policy["stale_exceptions"]:
         lines += ["Stale exceptions match no finding in this report:", ""]
         lines += [f"- {esc(fingerprint)}" for fingerprint in policy["stale_exceptions"]] + [""]
-    return lines or ["No expired or stale exceptions.", ""]
+    if not policy["expired_exceptions"] and not policy["stale_exceptions"]:
+        lines += ["No expired or stale exceptions.", ""]
+    return lines
 
 
 def error_lines(model):
@@ -304,7 +309,7 @@ def platform_lines(model):
 
 def profile_lines(model):
     """Each evaluated profile: summary counts, then one table per control status."""
-    lines = []
+    lines = [summary.SCAN_TIME_PROFILES, ""] if model["policy"].get("scan_time") else []
     for profile in model["profiles"]:
         lines += [f"### {esc(profile['title'])}", "",
                   f"Profile {esc(profile['id'])}, mapping revision {esc(profile['revision'])}, data SHA-256 "
@@ -322,8 +327,8 @@ def profile_lines(model):
     return lines
 
 
-def technical(report, generated_at=None):
-    model = summary.build(report, generated_at)
+def technical(report, generated_at=None, *, scan_time_policy=False):
+    model = summary.build(report, generated_at, scan_time_policy=scan_time_policy)
     lines = [f"# CRAB security report: {esc(report['target'])}", ""]
     lines += metadata_lines(model)
     lines += policy_lines(model)
@@ -350,8 +355,8 @@ def technical(report, generated_at=None):
     return "\n".join(lines)
 
 
-def executive(report, generated_at=None):
-    model = summary.build(report, generated_at)
+def executive(report, generated_at=None, *, scan_time_policy=False):
+    model = summary.build(report, generated_at, scan_time_policy=scan_time_policy)
     meta = model["meta"]
     counts = model["counts"]
     found = model["signals"]
@@ -396,6 +401,6 @@ def footer(model):
             "Posture ratings and recommendations are written by CRAB from structured findings.", ""]
 
 
-def render(report, *, template="technical", generated_at=None):
+def render(report, *, template="technical", generated_at=None, scan_time_policy=False):
     builder = executive if template == "executive" else technical
-    return builder(report, generated_at)
+    return builder(report, generated_at, scan_time_policy=scan_time_policy)
