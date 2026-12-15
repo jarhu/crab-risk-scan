@@ -39,6 +39,8 @@ COMMAND_ARG = re.compile(r"(?<!\S)[-\u2013-\u2015]c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)
 FETCH = frozenset({"irm", "iwr", "curl", "wget", "invoke-restmethod", "invoke-webrequest", "curl.exe", "wget.exe"})
 DOWNLOAD_MEMBERS = frozenset({"downloadstring", "downloaddata", "downloadstringtaskasync", "downloaddatataskasync"})
 IEX = frozenset({"iex", "invoke-expression"})
+# Invoke-Expression by name: bare or module-qualified. A path such as `C:\a\iex` runs a script file.
+IEX_NAMES = IEX | {"microsoft.powershell.utility\\" + name for name in IEX}
 METHOD_EXECUTORS = frozenset({"[scriptblock]::create", "[system.management.automation.scriptblock]::create",
                               "[management.automation.scriptblock]::create",
                               "$executioncontext.invokecommand.invokescript",
@@ -50,6 +52,8 @@ ARGUMENT_GROUPS = ("(", "$(", "@(")
 # Operators after which a command name starts. `&` is the call operator in command position and the
 # background operator, which ends the statement, elsewhere; `=` is an assignment.
 COMMAND_FOLLOWS = frozenset({"|", ";", "&&", "||", "&", "="})
+# Statement keywords whose operand is a pipeline: `return irm $u | iex` runs irm.
+PIPELINE_KEYWORDS = frozenset({"return", "throw", "exit"})
 
 
 class Tok:
@@ -325,35 +329,58 @@ def _member_fetch(token):
         token.text.rpartition(".")[2] in DOWNLOAD_MEMBERS
 
 
+def _quoted_fetch(token):
+    """The literal string a call operator invokes names a fetch command (`& 'irm' $u`)."""
+    return type(token) is Tok and token.kind == "str" and not token.subs and \
+        _basename(token.content.lower()) in FETCH
+
+
 def _mark(groups):
     """Bottom-up: a group contains a fetch if any token, nested group or string subexpression does.
-    Command position: a group's first item, or an item after a newline, a COMMAND_FOLLOWS operator or a
-    dot-source `.` that is itself in command position."""
+    Command position: a group's first item, or an item after a newline, a COMMAND_FOLLOWS operator, a
+    dot-source `.` that is itself in command position, a PIPELINE_KEYWORDS word or attribute (`[...]`) in
+    command position, or a `param(...)` block."""
     for group in reversed(groups):
         items = group.items
-        command = True
+        command, call, param, comma = True, False, False, False
         for k, item in enumerate(items):
+            if type(item) is Tok and item.kind == "nl":
+                command = command or not comma  # a newline after a trailing `,` continues the arguments
+                call = param = False
+                continue
+            after_call, after_param = call, param
+            call = param = False
+            comma = type(item) is Tok and item.kind == "op" and item.text == ","
             if type(item) is Group:
                 group.fetch = group.fetch or item.fetch
-                command = False
-            elif item.kind == "nl" or item.kind == "op" and item.text in COMMAND_FOLLOWS:
+                command = after_param and item.kind == "("  # statements follow a param block
+            elif item.kind == "op" and item.text in COMMAND_FOLLOWS:
+                call = item.text == "&" and command  # elsewhere `&` is the background operator
                 command = True
             elif item.kind == "op" and item.text == ".":
-                continue  # dot-source keeps command position; an argument `.` does not start one
+                call = command  # dot-source keeps command position; an argument `.` does not start one
             else:
+                keep = False
                 if item.kind == "word" and _is_fetch(item, items, k, command):
                     item.fetch = group.fetch = True
-                elif item.kind == "str" and any(sub.fetch for sub in item.subs):
+                elif item.kind == "word" and command:
+                    param = item.text == "param"
+                    keep = item.text in PIPELINE_KEYWORDS or item.text[:1] == "[" and item.text[-1:] == "]"
+                elif item.kind == "str" and (any(sub.fetch for sub in item.subs)
+                                             or command and after_call and _quoted_fetch(item)):
                     item.fetch = group.fetch = True
-                command = False
+                command = keep
 
 
 def _pipelines(items):
     """Split a statement list into pipelines of elements. `;`, `&&`, `||` and newlines end a pipeline,
-    except a newline after a trailing `|` or before a leading `|`."""
+    except a newline after a trailing `|` or `,`, or before a leading `|`."""
     pipeline, element, pending = [], [], False
     for item in items:
         if type(item) is Tok and item.kind == "nl":
+            if not pending and element and type(element[-1]) is Tok and element[-1].kind == "op" and \
+                    element[-1].text == ",":
+                continue
             pending = pending or bool(element) or not pipeline
             continue
         if type(item) is Tok and item.kind == "op" and item.text == "|":
@@ -379,8 +406,8 @@ def _pipelines(items):
 def _is_iex(token, call):
     """`iex` as a bare command word, or as the literal string a call operator invokes (`& 'iex'`)."""
     if call and type(token) is Tok and token.kind == "str" and not token.subs:
-        return _basename(token.content.lower()) in IEX
-    return token is not None and _plain(token) and _basename(token.text) in IEX
+        return token.content.lower() in IEX_NAMES
+    return token is not None and _plain(token) and token.text in IEX_NAMES
 
 
 def _command_param(token):
@@ -454,20 +481,35 @@ def _start_process(args, depth, jobs):
         argument_list = positional[0]
     if file_path and len(file_path) == 1 and _program(file_path[0]) not in (None, *POWERSHELL):
         return  # a literal non-PowerShell program
+    # Start-Process joins the elements with spaces into the child's raw command line, whose double quotes
+    # group the child's arguments; -Command joins those into the code to run. Literal elements after
+    # -Command are joined the same way; a line continuation stands in for a space where the next element
+    # starts on a later line, so lines are kept. A variable or expression element ends the joined text.
     found = False
+    parts, start, end = None, 0, 0
     for value in argument_list or ():
-        if type(value) is not Tok or value.kind != "str":
+        literal = type(value) is Tok and value.kind == "str"
+        if not found:
+            m = COMMAND_ARG.search(value.content) if literal else None
+            if m:
+                found = True
+                start = value.content_line + value.content.count("\n", 0, m.end())
+                parts = [value.content[m.end():]]
+                end = start + parts[0].count("\n")
             continue
-        # The argument list is the child's raw command line, so its double quotes group the child's
-        # arguments; -Command joins them into the code to run.
-        if found:
-            jobs.append((_unquote_command_line(value.content), value.content_line, depth + 1))
+        if not literal:
+            if parts is not None:
+                jobs.append((_unquote_command_line("".join(parts)), start, depth + 1))
+            parts = None
             continue
-        m = COMMAND_ARG.search(value.content)
-        if m:
-            found = True
-            line = value.content_line + value.content.count("\n", 0, m.end())
-            jobs.append((_unquote_command_line(value.content[m.end():]), line, depth + 1))
+        if parts is None:
+            parts, start = [value.content], value.content_line
+        else:
+            parts.append(" `\n" * max(value.content_line - end, 0) or " ")
+            parts.append(value.content)
+        end = value.content_line + value.content.count("\n")
+    if parts is not None:
+        jobs.append((_unquote_command_line("".join(parts)), start, depth + 1))
 
 
 def _embedded(element, call, depth, jobs):
