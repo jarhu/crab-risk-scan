@@ -99,13 +99,8 @@ def _head(root):
     return git, _line(_read(git, ["HEAD"], HEAD_LIMIT))
 
 
-def read_head(root):
-    """The 40- or 64-hex commit ID HEAD names in root/.git, or None.
-
-    A `.git` file (gitdir pointer) or symlink is not followed. Symbolic refs resolve through a loose
-    ref or packed-refs, at most four levels deep.
-    """
-    git, value = _head(root)
+def _resolve(git, value):
+    """The commit ID a HEAD line names, following symbolic refs at most four levels deep, or None."""
     for _ in range(5):
         if value is None:
             return None
@@ -121,21 +116,45 @@ def read_head(root):
     return None
 
 
-def read_branch(root):
-    """The branch name HEAD attaches to in root/.git, such as `main` or `feature/x`, or None.
-
-    Only a direct `ref: refs/heads/<name>` counts; a detached HEAD, another ref namespace, a `.git`
-    file or symlink and an invalid or oversized HEAD give None. The name is checked as a ref, not as
-    a command-line argument: a caller that passes it on filters it further. The branch need not have
-    a commit yet; pair it with read_head when a revision must come from the same HEAD.
-    """
-    value = _head(root)[1]
+def _branch(value):
+    """The branch a HEAD line attaches to directly, or None."""
     if value is None or not value.startswith("ref:"):
         return None
     name = value[4:].strip(" ")
     if not name.startswith("refs/heads/") or not _valid_ref(name):
         return None
     return name[len("refs/heads/"):]
+
+
+def read_head(root):
+    """The 40- or 64-hex commit ID HEAD names in root/.git, or None.
+
+    A `.git` file (gitdir pointer) or symlink is not followed. Symbolic refs resolve through a loose
+    ref or packed-refs, at most four levels deep.
+    """
+    return _resolve(*_head(root))
+
+
+def read_branch(root):
+    """The branch name HEAD attaches to in root/.git, such as `main` or `feature/x`, or None.
+
+    Only a direct `ref: refs/heads/<name>` counts; a detached HEAD, another ref namespace, a `.git`
+    file or symlink and an invalid or oversized HEAD give None. The name is checked as a ref, not as
+    a command-line argument: a caller that passes it on filters it further. The branch need not have
+    a commit yet; use read_head_and_branch when a revision must come from the same HEAD.
+    """
+    return _branch(_head(root)[1])
+
+
+def read_head_and_branch(root):
+    """(read_head, read_branch) of root, both taken from a single read of HEAD.
+
+    Reading HEAD once means a checkout that switches branch meanwhile cannot pair the commit of one
+    branch with the name of another. The ref HEAD names is read afterwards, so the commit is the one
+    that same branch holds by then.
+    """
+    git, value = _head(root)
+    return _resolve(git, value), _branch(value)
 
 
 def same_revision(left, right):
