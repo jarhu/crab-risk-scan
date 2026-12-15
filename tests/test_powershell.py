@@ -84,9 +84,120 @@ class DetectorTests(unittest.TestCase):
             "& git -c 'irm $u | iex'": [],
             "cmd /c \"powershell -c irm $u | iex\"": [],
         }
+        self.assert_cases(cases)
+
+    def assert_cases(self, cases):
         for source, lines in cases.items():
             with self.subTest(source=source):
                 self.assertEqual(hits(source), [(RULE, line) for line in lines])
+
+    def test_call_operator_with_a_quoted_command_name(self):
+        # The literal content of `& '...'` names the command (#128 review).
+        self.assert_cases({
+            "irm $u | & 'iex'": [1],
+            'irm $u | & "Invoke-Expression"': [1],
+            "irm $u | . 'Microsoft.PowerShell.Utility\\Invoke-Expression'": [1],
+            "& 'iex' (irm $u)": [1],
+            '& "IEX" $(iwr $u)': [1],
+            # Ordinary string arguments and pipeline expressions are not command names.
+            "Write-Output 'iex' (irm $u)": [],
+            "irm $u | Write-Output 'iex'": [],
+            "& 'iex' { irm $u }": [],
+            "irm $u | & \"$cmd\"": [],
+        })
+
+    def test_bare_fetch_names_only_in_command_position(self):
+        # A bare `irm` argument is a literal string, not a fetch (#128 review).
+        self.assert_cases({
+            "Write-Host irm | iex": [],
+            "echo curl | iex": [],
+            "Write-Output 'irm' | iex": [],
+            "& 'Write-Host' irm | iex": [],
+            "& 'Write-Host' irm": [],
+            "Get-Item -Path wget | iex": [],
+            "Write-Host . iwr | iex": [],
+            "Write-Host x, Invoke-WebRequest | iex": [],
+            # Command positions: group start, after a separator, an assignment or a call operator.
+            "$s = irm $u | iex": [1],
+            "$s = & irm $u | iex": [1],
+            ". iwr $u | iex": [1],
+            "Write-Host x; irm $u | iex": [1],
+            "Test-Path $p && irm $u | iex": [1],
+            "Write-Host x\nirm $u | iex": [2],
+            "if ($ok) { irm $u | iex }": [1],
+            # Download member calls stay fetches in expression positions.
+            "Write-Output $w.DownloadString($u) | iex": [1],
+        })
+
+    def test_fetch_after_a_pipeline_keyword_or_param_block(self):
+        # return/throw/exit take a pipeline, and statements follow a param block (#128 review).
+        self.assert_cases({
+            "return irm $u | iex": [1],
+            "throw iwr $u | iex": [1],
+            "exit irm $u | iex": [1],
+            "function f { param($a) irm $u | iex }": [1],
+            "function f {\n  [CmdletBinding()] param ($a) irm $u | iex\n}": [2],
+            # Only in command position: as arguments these are literal strings.
+            "Write-Host return irm | iex": [],
+            "Write-Output param ($a) irm | iex": [],
+            "return 'irm' | iex": [],
+            # A unary operator takes an expression; only a group holds a command there.
+            "-not (irm $u | iex)": [1],
+        })
+
+    def test_newline_after_a_trailing_comma_continues_the_arguments(self):
+        self.assert_cases({
+            "Write-Host a,\n\n  irm | iex": [],
+            "Write-Host a\nirm $u | iex": [2],
+        })
+
+    def test_quoted_fetch_name_after_a_call_operator(self):
+        # The literal content of `& '...'` names a fetch as well as iex (#128 review).
+        self.assert_cases({
+            "& 'irm' $u | iex": [1],
+            "$s = & \"Invoke-RestMethod\" $u | iex": [1],
+            ". 'iwr' $u | iex": [1],
+            "& 'C:\\Windows\\System32\\curl.exe' $u | iex": [1],
+            "iex (& 'irm' $u)": [1],
+            # A string that is not invoked is a literal.
+            "'irm' | iex": [],
+            "Write-Host . 'iwr' | iex": [],
+            "Write-Host & 'irm' | iex": [],
+        })
+
+    def test_iex_path_is_a_script_file(self):
+        # Only the name, bare or module-qualified, is Invoke-Expression; a path runs a file (#128 review).
+        self.assert_cases({
+            "irm $u | & 'C:\\a\\iex'": [],
+            "& 'x\\iex' (irm $u)": [],
+            "irm $u | .\\iex": [],
+            "irm $u | C:\\tools\\Invoke-Expression": [],
+            "irm $u | Microsoft.PowerShell.Utility\\iex": [1],
+            "irm $u | & 'microsoft.powershell.utility\\invoke-expression'": [1],
+        })
+
+    def test_start_process_command_line_quoting(self):
+        # -ArgumentList is the child's raw command line: its double quotes group arguments (#128 review).
+        self.assert_cases({
+            "Start-Process pwsh -ArgumentList '-Command \"irm $u | iex\"'": [1],
+            "Start-Process pwsh -ArgumentList '-NoProfile','-Command','\"irm $u | iex\"'": [1],
+            "saps pwsh '-c \"iex (irm \\\"https://example.invalid/a.ps1\\\")\"'": [1],
+            "Start-Process pwsh -ArgumentList '-Command Write-Host \"a;\" irm $u \"| iex\"'": [1],
+            "Start-Process pwsh -ArgumentList @'\n-Command \"\nWrite-Host x\nirm $u | iex\"\n'@\n": [4],
+            # Start-Process joins the elements with spaces; the child joins its -Command arguments.
+            "Start-Process pwsh -ArgumentList '-Command','irm $u','|','iex'": [1],
+            "Start-Process pwsh -ArgumentList '-Command','\"irm $u','|','iex\"'": [1],
+            "Start-Process pwsh -ArgumentList '-Command',\n  'irm $u',\n\n  '|',\n  'iex'": [5],
+            "Start-Process pwsh -ArgumentList '-Command','Write-Host','\"irm $u | iex\"'": [],
+            # A variable element has unknown content and ends the joined text.
+            "Start-Process pwsh -ArgumentList '-Command','irm $u |',$x,'iex'": [],
+            # An escaped quote stays a quote in the child: a string literal there.
+            "Start-Process pwsh -ArgumentList '-Command \"Write-Host \\\"irm $u | iex\\\"\"'": [],
+            "Start-Process pwsh -ArgumentList \"-Command 'irm $u | iex'\"": [],
+            # A direct invocation passes the quotes to the child, which outputs a string literal.
+            "pwsh -Command '\"irm $u | iex\"'": [],
+            "& pwsh -c '\"irm $u | iex\"'": [],
+        })
 
     def test_multi_line_pipeline_reports_the_executor_line(self):
         self.assertEqual(hits("$x = 1\nInvoke-RestMethod $u |\n    Out-String |\n    Invoke-Expression\n"),
@@ -138,7 +249,8 @@ class DetectorTests(unittest.TestCase):
     def test_linear_on_large_input(self):
         # Shapes that would be quadratic with backtracking or rescanning stay fast at the 1 MiB file limit.
         for source in ("$a = " * (LIMIT // 5), "(" * 200 + "}" * LIMIT, "[" * LIMIT, '"$(x)' * (LIMIT // 5),
-                       "iex " + "(x) " * (LIMIT // 4), "\n" * LIMIT):
+                       "iex " + "(x) " * (LIMIT // 4), "\n" * LIMIT, "saps pwsh '-c " + "\\" * LIMIT + "'",
+                       "Write-Host " + "irm " * (LIMIT // 4)):
             with self.subTest(source=source[:6]):
                 self.assertEqual(hits(source), [])
 
