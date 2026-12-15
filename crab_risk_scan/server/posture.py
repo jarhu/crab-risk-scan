@@ -61,7 +61,8 @@ def signature(coverage):
 
 
 def eligible(branch, default_branch):
-    """Scans without a branch count toward the default branch, as job scans carry none yet (#138)."""
+    """Scans without a branch, such as uploads without one or job scans of a directory without its own
+    `.git`, count toward the default branch."""
     return default_branch is None or branch is None or branch == default_branch
 
 

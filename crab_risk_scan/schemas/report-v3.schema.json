@@ -45,7 +45,8 @@
       "properties": {
         "sql": {"$ref": "#/$defs/containerScope"},
         "mojo": {"$ref": "#/$defs/containerScope"},
-        "jinja": {"$ref": "#/$defs/containerScope"}
+        "jinja": {"$ref": "#/$defs/containerScope"},
+        "python": {"$ref": "#/$defs/containerScope"}
       }
     },
     "credential_key_id": {"type": "string", "pattern": "^[0-9a-f]{64}(?!\n)$"},

@@ -84,6 +84,11 @@ class SignatureTests(unittest.TestCase):
         document = full()
         document["parser_coverage"] = {"sql": {"status": "partial", "reasons": ["dialect"]}}
         self.assertNotIn("crab", signature(document)[0])
+        # Issue #142: unparsed Python leaves only CRAB-PY-001 unverified; the built-in rules were evaluated.
+        document = full()
+        document["parser_coverage"] = {"python": {"status": "partial", "targets": 1, "findings": 0,
+                                                  "reasons": ["SyntaxError"]}}
+        self.assertIn("crab", signature(document)[0])
 
     def test_zero_files_evaluates_nothing(self):
         document = full()

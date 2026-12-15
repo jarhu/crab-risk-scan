@@ -21,9 +21,9 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 
 ## Reproducing report output
 
-With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
+With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time as `YYYY-MM-DDTHH:MM:SSZ`, the same form as `ci` and the server, for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
 
-Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. See [server reporting](server.md#triage-and-reports).
+Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. Markdown, HTML and DOCX downloads label that result, its expired and stale exception lists, the matching recommendations and, in Markdown and HTML, the policy profile results as recorded at scan time. A note beside the policy result gives the open and suppressed counts under the current exceptions, as in the summary. The JSON download keeps the stored `policy` block and SARIF the run's `properties.policyStatus`, both unchanged. See [server reporting](server.md#triage-and-reports).
 
 Syft generates the SBOM separately. Even with identical inputs, expect these fields to vary between runs or checkouts.
 
@@ -416,7 +416,7 @@ Counts cover unsuppressed findings only. `gate` can recompute counts after excep
 
 | Format | Protection |
 |---|---|
-| All | Reports contain CRAB-curated messages and structured fields only. Producer descriptions, source fragments and secret values are never copied. The only exception is opt-in: `--keep-raw DIR` copies raw engine reports into a private folder that no report links to. |
+| All | Reports contain CRAB-curated messages and structured fields only. Producer descriptions, source fragments and secret values are never copied. Checkov check names come from CRAB's packaged catalogue of the pinned release and are used only on an exact match; report-supplied names, descriptions and guideline text are never copied into messages (a valid `guideline` URL is kept as `help_uri`). The only exception is opt-in: `--keep-raw DIR` copies raw engine reports into a private folder that no report links to. |
 | Markdown | Untrusted values are on one line, Markdown punctuation is backslash-escaped (pipes, backticks, brackets, `@`), and `&`, `<`, `>` and `"` become entities. A crafted path cannot break a table, open a code span, inject HTML or mention a user. Link targets, including SARIF `help.markdown`, are percent-encoded except for URL delimiters, so a crafted `help_uri` cannot close the link, add an image or split a table cell. |
 | HTML | Data is JSON in a non-executable `<script type="application/json">` block with `<`, `>` and `&` written as `\u003c`, `\u003e` and `\u0026`. The page is built with DOM APIs and `textContent`; it never assigns data to `innerHTML`. Links are created only for `http` and `https` URLs. |
 | HTML | A Content-Security-Policy meta tag sets `default-src 'none'` and allows the inline script and stylesheet only by SHA-256 hash. Images, forms, frames and network requests are blocked. |

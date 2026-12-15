@@ -155,6 +155,29 @@ class LifecycleTests(HistoryCase):
         entry = self.entry(root)
         self.assertEqual((entry["status"], entry["resolved"]["scan_id"]), ("resolved", resolved))
 
+    def test_python_finding_stays_unverified_while_the_head_has_unparsed_python(self):
+        # Issue #142: a .py file the scanner could not parse may still hold CRAB-PY-001; other CRAB rules resolve.
+        python, root = rule_fingerprint("CRAB-PY-001"), rule_fingerprint("CRAB-CTR-001")
+        skipped = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+
+        def head(revision, **python_scope):
+            document = with_dockerfile_build(report(revision, drop={"CRAB-PY-001", "CRAB-CTR-001"}),
+                                             finding=False, ran=False)
+            document["parser_coverage"] = {"sql": skipped, "mojo": skipped, "jinja": skipped}
+            if python_scope:
+                document["parser_coverage"]["python"] = python_scope
+            return document
+
+        self.send(report("r1"), at=moment(1))
+        resolved_root = self.send(head("r2", status="partial", targets=2, findings=0, reasons=["SyntaxError"]),
+                                  at=moment(2))["id"]
+        self.assertEqual(self.entry(python)["status"], "unverified")
+        entry = self.entry(root)
+        self.assertEqual((entry["status"], entry["resolved"]["scan_id"]), ("resolved", resolved_root))
+        resolved = self.send(head("r3"), at=moment(3))["id"]
+        entry = self.entry(python)
+        self.assertEqual((entry["status"], entry["resolved"]["scan_id"]), ("resolved", resolved))
+
     def test_rotated_credentials_are_unverified(self):
         base = dict(report("r1"), credential_key_id="a" * 64)
         base_id = self.send(base, at=moment(1))["id"]

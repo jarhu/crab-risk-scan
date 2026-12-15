@@ -97,6 +97,15 @@ class InfrastructureTests(unittest.TestCase):
                 ("CKV_DOCKER_2", "/build files/service.Dockerfile."),
                 ("CKV_DOCKER_1", "/build files/service.Dockerfile.EXPOSE")})
             self.assertNotIn("Dockerfile.corrected", {h["path"] for h in hits})
+            # Issue #141: built-in checks are named and linked from CRAB's catalogue of the pinned release.
+            base = "https://github.com/bridgecrewio/checkov/blob/3.2.495/checkov/dockerfile/checks/"
+            for rule, name, source in (("CKV_DOCKER_8", "Ensure the last USER is not root", "RootUser.py"), (
+                    "CKV_DOCKER_2", "Ensure that HEALTHCHECK instructions have been added to container images",
+                    "HealthcheckExists.py")):
+                with self.subTest(rule=rule):
+                    hit = next(h for h in hits if h["rule"] == rule)
+                    self.assertEqual(hit["message"], f"Review checkov rule {rule} ({name}) at the reported location.")
+                    self.assertEqual((hit["help_uri"], hit["severity"]), (base + source, "unknown"))
             overlapping = [h for h in hits if h["path"] == "Dockerfile" and h["rule"] in {
                 "CRAB-CTR-001", "CKV_DOCKER_8"}]
             self.assertEqual({(h["producer"], h["rule"]) for h in overlapping},

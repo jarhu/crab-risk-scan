@@ -66,6 +66,9 @@ ARCHIVE = {"input": 1, "image_digest": DIGEST, "identity": "manifest", "platform
            "configuration": "complete", "packages": "complete", "secrets": "complete", "sbom": "skipped",
            "trust": {"verdict": "satisfied", "policy_sha256": FINGERPRINT, "evidence": [],
                      "signature": {"required": True, "outcome": "verified"}}}
+SKIPPED = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+PARSERS = {"sql": SKIPPED, "mojo": SKIPPED, "jinja": SKIPPED}
+PYTHON = {"status": "partial", "targets": 2, "findings": 1, "reasons": ["SyntaxError"]}
 PATHS = [[{"ref": "app", "name": "app", "version": None}, {"ref": "w", "name": "widget", "version": "1.0.0"}]]
 # Each mutation of the fixture exercises a keyword or a JSON value comparison, with valid and invalid outcomes.
 MUTATIONS = {
@@ -156,6 +159,11 @@ MUTATIONS = {
                                                       "owner_source": None})),
     "owner_source 0": finding(0, change(ownership={"service": "no_path", "services": [], "owners": [],
                                                    "owner_source": 0})),
+    "parser coverage": change(parser_coverage=PARSERS),
+    "partial python coverage": change(parser_coverage=dict(PARSERS, python=PYTHON)),
+    "python coverage without reasons": change(parser_coverage=dict(PARSERS, python={
+        key: value for key, value in PYTHON.items() if key != "reasons"})),
+    "unknown parser family": change(parser_coverage=dict(PARSERS, ruby=PYTHON)),
     "several violations": lambda report: (report.pop("errors"), report["findings"][0].update(severity="bogus")),
 }
 
@@ -313,6 +321,18 @@ class DiagnosticTests(unittest.TestCase):
             self.assertNotIn(CANARY, message)
             self.assertNotIn("\n", message)
             self.assertTrue(message.startswith("report does not match schema 3 at /"), message)
+
+
+class ParserCoverageTests(unittest.TestCase):
+    def test_optional_python_scope(self):
+        # Issue #142: `parser_coverage.python` is optional; other families stay closed.
+        report = copy.deepcopy(FIXTURE)
+        report["parser_coverage"] = dict(PARSERS, python=PYTHON)
+        report_schema.validate(report)
+        self.assertFalse(oracle(report))
+        report["parser_coverage"]["ruby"] = report["parser_coverage"].pop("python")
+        self.assertEqual(report_schema.mismatch(report), ("/parser_coverage", "additionalProperties"))
+        self.assertIn(("/parser_coverage", "additionalProperties"), oracle(report))
 
 
 if __name__ == "__main__":
