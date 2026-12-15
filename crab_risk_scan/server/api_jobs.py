@@ -64,13 +64,13 @@ def list_jobs(status: str | None = Query(None), project: str | None = Query(None
     if project is not None:
         stmt = stmt.where(Project.key == project)
     rows, total = paging.apply(db, stmt, scalars=False)
-    return {"items": [service.job_item(job, key) for job, key in rows], "total": total}
+    return {"items": service.job_items(db, rows), "total": total}
 
 
 @router.get("/jobs/{job_id}")
 def get_job(job_id: int, db=Depends(get_db), principal: Principal = Depends(get_principal)):
     job, project = load_job(db, principal, job_id)
-    return service.job_item(job, project.key, log=True)
+    return service.job_item(db, job, project.key, log=True)
 
 
 @router.post("/jobs/{job_id}/cancel")
@@ -78,7 +78,7 @@ def cancel_job(job_id: int, db=Depends(get_db), principal: Principal = Depends(g
     job, project = load_job(db, principal, job_id, "maintainer")
     service.cancel_job(db, job)
     db.commit()
-    return service.job_item(job, project.key)
+    return service.job_item(db, job, project.key)
 
 
 # Worker protocol ------------------------------------------------------------------------------
@@ -93,7 +93,7 @@ def claim(body: ClaimBody, request: Request, db=Depends(get_db), principal: Prin
     if job is None:
         return Response(status_code=204)
     project = job_project(db, job)
-    item = service.job_item(job, project.key)
+    item = service.job_item(db, job, project.key)
     item["source"] = service.leased_source(job.source, project.scan_path, settings.scan_roots)
     item["repository_url"] = project.repository_url
     return {"job": item, "lease_seconds": settings.lease_seconds, "lease_protocol": 2}

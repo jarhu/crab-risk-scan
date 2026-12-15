@@ -175,16 +175,19 @@ def write_policy(w, model, level):
     policy = model["policy"]
     w.heading("Policy", level)
     w.paragraph(policy_headline(policy["status"]), bold=True)
+    if policy.get("note"):
+        w.paragraph(policy["note"])
+    when = " at scan time" if policy.get("scan_time") else ""
     w.fields([
         ("Source", "policy file" if policy["source"] == "policy-file" else "default policy"),
         ("Severity threshold", policy["minimum_severity"]),
         ("New findings only", "yes" if policy["new_only"] else "no"),
         ("Review signals included", "yes" if policy["include_review"] else "no"),
-        ("Actionable findings", str(policy["actionable"])),
-        ("Suppressed findings", str(policy["suppressed"])),
-        ("Disabled by policy rules", str(policy["disabled_findings"])),
-        ("Expired exceptions", str(len(policy["expired_exceptions"]))),
-        ("Stale exceptions", str(len(policy["stale_exceptions"]))),
+        ("Actionable findings" + when, str(policy["actionable"])),
+        ("Suppressed findings" + when, str(policy["suppressed"])),
+        ("Disabled by policy rules" + when, str(policy["disabled_findings"])),
+        ("Expired exceptions" + when, str(len(policy["expired_exceptions"]))),
+        ("Stale exceptions" + when, str(len(policy["stale_exceptions"]))),
     ])
     if policy["violations"]:
         w.paragraph("Violations:", bold=True)
@@ -277,6 +280,8 @@ def write_exceptions(w, model):
     else:
         w.paragraph("No exceptions apply to this report.")
     policy = model["policy"]
+    if policy.get("scan_time") and (policy["expired_exceptions"] or policy["stale_exceptions"]):
+        w.paragraph(summary.SCAN_TIME_LISTS)
     if policy["expired_exceptions"]:
         w.paragraph("Expired exceptions no longer suppress their findings:", bold=True)
         for entry in policy["expired_exceptions"]:
@@ -373,6 +378,8 @@ def technical_body(w, report, model):
     w.heading("Executive summary", 1)
     write_posture(w, model)
     w.paragraph(policy_headline(model["policy"]["status"]), bold=True)
+    if model["policy"].get("note"):
+        w.paragraph(model["policy"]["note"])
     w.table(["Metric", "Value"], key_metrics(model))
     w.heading("Top risks", 2)
     write_top(w, model, SUMMARY_TOP)
@@ -578,9 +585,9 @@ def deterministic_zip(data, generated_at):
     return output.getvalue()
 
 
-def render(report, *, template="technical", generated_at=None):
+def render(report, *, template="technical", generated_at=None, scan_time_policy=False):
     docx, qn, pt, run_type = load_docx()
-    model = summary.build(report, generated_at)
+    model = summary.build(report, generated_at, scan_time_policy=scan_time_policy)
     custom = template not in (None, "technical", "executive")
     if custom:
         document = open_template(docx, template)
