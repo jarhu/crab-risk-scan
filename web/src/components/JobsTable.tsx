@@ -7,6 +7,18 @@ export function isActiveJob(job: Job): boolean {
   return job.status === "queued" || job.status === "running";
 }
 
+/** Scan status and error count, so a succeeded job whose scan lost engines does not read as a clean run. */
+function ScanResult({ job }: { job: Job }) {
+  if (!job.scan_status) return null;
+  const errors = job.scan_errors ?? 0;
+  return (
+    <div className="small">
+      scan <StatusBadge status={job.scan_status} />
+      {errors > 0 ? <span className="field-error">, {errors === 1 ? "1 error" : `${errors} errors`}</span> : null}
+    </div>
+  );
+}
+
 export interface JobsTableProps {
   jobs: Job[];
   showProject?: boolean;
@@ -57,7 +69,10 @@ export function JobsTable({ jobs, showProject = false, canCancel, onCancel, busy
             <td>{formatDate(job.finished_at)}</td>
             <td>
               {job.scan_id !== null && job.scan_id !== undefined ? (
-                <Link to={`/scans/${encodeURIComponent(String(job.scan_id))}`}>Scan #{job.scan_id}</Link>
+                <>
+                  <Link to={`/scans/${encodeURIComponent(String(job.scan_id))}`}>Scan #{job.scan_id}</Link>
+                  <ScanResult job={job} />
+                </>
               ) : job.error ? (
                 <span className="field-error">{job.error}</span>
               ) : (

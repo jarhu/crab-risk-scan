@@ -49,7 +49,7 @@ The other templates isolate the scan as follows. The CI publication channels and
 
 ## Report and SBOM fields that reveal metadata
 
-Reports contain CRAB-curated messages and structured fields only ([security notes](reporting.md#security-notes)). They still describe the project. `report.json` and the server upload carry every field; the last column names the main other places.
+Reports contain CRAB-curated messages and structured fields only ([security notes](reporting.md#security-notes)). Checkov check names come from CRAB's packaged catalogue of the pinned release and are used only on an exact match; report-supplied names, descriptions and guideline text are never copied into messages (a valid `guideline` URL is kept as `help_uri`). They still describe the project. `report.json` and the server upload carry every field; the last column names the main other places.
 
 | Fields | Reveal | Also in |
 |---|---|---|
