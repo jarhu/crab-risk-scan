@@ -389,7 +389,7 @@ Three findings are absent from r2, but only one is a verified fix. CRAB's built-
 | It is a license policy finding, a Docker Bench result or an image-reference finding (`CRAB-IMGREF-*`): these are never verified | Not shown |
 | It is a container image or rendered Compose finding without comparable image or Compose evidence | Not shown |
 
-Real engine runs with `complete` status, one import per producer on each side, the same version and rule pack, and no errors can produce `fixed` for their findings. A `fixed` credential entry needs either no credential from that producer in the scan or the same key on both sides (equal `credential_key_id`); otherwise it is `unverified`.
+Real engine runs with `complete` status, one import per producer on each side, the same version and rule pack, and no errors can produce `fixed` for their findings. A `fixed` credential entry needs either no credential from that producer in the scan or the same key on both sides (equal `credential_key_id`) with an identity on every remaining credential from that producer (image secrets excepted); otherwise it is `unverified`.
 
 The reviewed exceptions now read differently:
 
