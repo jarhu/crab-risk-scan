@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import tempfile
@@ -218,25 +219,40 @@ class ArchitectureTests(unittest.TestCase):
 
     def test_missing_and_rotated_keys_cannot_prove_a_fix(self):
         (self.root / "app.env").write_text("synthetic-value\n")
-        leaks = self.save("leaks.json", [{"RuleID": "generic-api-key", "File": "app.env", "StartLine": 1,
-                                          "EndLine": 1, "StartColumn": 1, "EndColumn": 8}])
+        (self.root / "other.env").write_text("other-synthetic-value\n")
+        entries = [{"RuleID": "generic-api-key", "File": name, "StartLine": 1, "EndLine": 1, "StartColumn": 1,
+                    "EndColumn": 8} for name in ("app.env", "other.env")]
+        both = self.save("leaks.json", entries)
+        other = self.save("other.json", entries[1:])
+        none = self.save("none.json", [])
 
-        def scan_with(key):
+        def scan_with(key, leaks=both, expected=1):
             with mock.patch.dict(os.environ, CRAB_CREDENTIAL_KEY=key):
-                doc = self.collect(1, "--gitleaks", leaks, "--repository", "https://git.example/team/app")
+                doc = self.collect(expected, "--gitleaks", leaks, "--repository", "https://git.example/team/app")
             doc["imports"][0].update(origin="engine", status="complete")
             return doc
+
+        def compare(head):
+            result = reevaluate(head, new_since=base)["comparison"]
+            return len(result["fixed"]), len(result["unverified"])
 
         from crab_risk_scan.policy import reevaluate
         original = scan_with("11" * 32)
         self.assertNotIn("11" * 32, json.dumps(original))
+        self.assertEqual(original["credential_key_id"], hmac.digest(
+            bytes.fromhex("11" * 32), b"crab-risk-scan/credential-key-id/v1", "sha256").hex())
+        self.assertNotIn("credential_key_id", scan_with(""))
         self.assertNotEqual(original["credential_key_id"], scan_with("22" * 32)["credential_key_id"])
         base = self.save("base.json", original)
-        for key in ("", "22" * 32):
-            head = self.save("head.json", scan_with(key))
-            result = reevaluate(json.loads(head.read_text()), new_since=base)
-            self.assertEqual(len(result["comparison"]["unverified"]), 1)
-            self.assertFalse(result["comparison"]["fixed"])
+        for case, key in (("missing", ""), ("rotated", "22" * 32)):
+            with self.subTest(key=case):
+                self.assertEqual(compare(scan_with(key)), (0, 2))
+                # The remaining credential no longer matches its base fingerprint, so neither absence is proven.
+                self.assertEqual(compare(scan_with(key, other)), (0, 2))
+        # The same key re-identifies the remaining credential, so the removed one is fixed.
+        self.assertEqual(compare(scan_with("11" * 32, other)), (1, 0))
+        # Without credentials from the producer, absence does not depend on the key.
+        self.assertEqual(compare(scan_with("", none, expected=0)), (2, 0))
 
     def test_new_only_gate_keeps_unverified_credentials_actionable(self):
         leaks = self.save("leaks.json", [{"RuleID": "generic-api-key", "File": "unavailable.env", "StartLine": 1,
