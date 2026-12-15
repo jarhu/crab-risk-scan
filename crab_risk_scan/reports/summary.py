@@ -94,6 +94,12 @@ SIGNAL_RECOMMENDATIONS = {
     "stale": "Remove stale exceptions. They match no current finding.",
 }
 
+# Server downloads apply the current exceptions to findings but keep the gate result, its exception lists
+# and profile results as the scan recorded them. These CRAB-written labels say so in the rendered documents.
+SCAN_TIME_LISTS = "Recorded at scan time. The current exceptions can differ."
+SCAN_TIME_PROFILES = "Profile results were recorded at scan time and do not reflect later exceptions."
+SCAN_TIME_PREFIX = "Recorded at scan time. "
+
 FIXED_EPOCH = dt.datetime(1980, 1, 1, tzinfo=dt.timezone.utc)
 
 
@@ -296,6 +302,13 @@ def policy_summary(report):
         "expired_exceptions": list(policy["expired_exceptions"]),
         "stale_exceptions": list(policy["stale_exceptions"]),
     }
+
+
+def scan_time_note(counts):
+    """CRAB text beside a stored gate result: the summary counts under the current exceptions, integers only."""
+    return (f"Policy result recorded at scan time. Under the current exceptions the summary counts "
+            f"{counts['total']} open and {counts['suppressed']} suppressed. Export the project exceptions "
+            "and run gate on the report to re-evaluate.")
 
 
 def coverage(report):
@@ -606,9 +619,15 @@ def profile_views(report):
     return views
 
 
-def build(report, generated_at=None):
-    """Everything the renderers share, computed once."""
-    return {
+def build(report, generated_at=None, *, scan_time_policy=False):
+    """Everything the renderers share, computed once.
+
+    `scan_time_policy` marks a report whose findings carry later exceptions than its stored policy result,
+    as in server downloads: the policy gains `scan_time` and a `note` with the current summary counts, and
+    the expired and stale exception actions say they were recorded at scan time. Without it the model is
+    unchanged.
+    """
+    model = {
         "meta": metadata(report, generated_at),
         "counts": counts(report),
         "signals": signals(report),
@@ -627,3 +646,14 @@ def build(report, generated_at=None):
         "errors": list(report.get("errors") or ()),
         "profiles": profile_views(report),
     }
+    if scan_time_policy:
+        mark_scan_time(model)
+    return model
+
+
+def mark_scan_time(model):
+    """Label what the model keeps from the stored gate result and add the current summary counts beside it."""
+    model["policy"].update(scan_time=True, note=scan_time_note(model["counts"]))
+    for action in model["recommendations"]:
+        if action["topic"] in ("expired", "stale"):
+            action["text"] = SCAN_TIME_PREFIX + action["text"]

@@ -24,7 +24,7 @@ The WebUI is a single-page application for the CRAB server. It lives in `web/` (
 
 The Jobs and Workers pages pause automatic updates while the tab is hidden. Each list keeps its previous rows during a refresh and waits for the response before starting its next interval. A slow worker list does not delay the job queue.
 
-The scan detail page downloads JSON, SARIF, Markdown, HTML, CSV, GitLab Code Quality, CycloneDX VEX, DOCX technical, DOCX executive and, when available, the stored SBOM. The server renders reports on request using current exceptions; the stored gate result is from scan time. The SBOM endpoint returns the stored CycloneDX or SPDX document, even though the button says “CycloneDX”.
+The scan detail page downloads JSON, SARIF, Markdown, HTML, CSV, GitLab Code Quality, CycloneDX VEX, DOCX technical, DOCX executive and, when available, the stored SBOM. The server renders reports on request using current exceptions; the stored gate result is from scan time. Markdown, HTML and DOCX downloads label it so and give the current open and suppressed counts beside it, and the Policy block on the page reads "At scan time:". The SBOM endpoint returns the stored CycloneDX or SPDX document, even though the button says “CycloneDX”.
 
 ### Finding history
 
