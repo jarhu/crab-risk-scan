@@ -674,6 +674,29 @@ class FindingTests(ServerCase):
         result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
         self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([root], []))
 
+    def test_compare_keeps_a_python_fix_unverified_while_the_head_has_unparsed_python(self):
+        # Issue #142: a .py file the scanner could not parse may still hold CRAB-PY-001.
+        python = fingerprint("CRAB-PY-001")
+        base_id = self.upload()["id"]
+        skipped = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+
+        def head(**python_scope):
+            document = fixture()
+            document["findings"] = [f for f in document["findings"] if f["fingerprint"] != python]
+            document["parser_coverage"] = {"sql": skipped, "mojo": skipped, "jinja": skipped}
+            if python_scope:
+                document["parser_coverage"]["python"] = python_scope
+            return document
+
+        partial = self.upload(report=head(status="partial", targets=2, findings=0, reasons=["SyntaxError"]))
+        self.assertIs(partial["coverage_complete"], False)
+        self.assertIs(self.ok("GET", f"/scans/{partial['id']}")["coverage_complete"], False)
+        result = self.ok("GET", f"/scans/{partial['id']}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["unverified"]], result["fixed"]), ([python], []))
+        complete = self.upload(report=head())["id"]
+        result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([python], []))
+
     def test_compare_requires_the_same_target_and_repository(self):
         base_id = self.upload()["id"]
         count = len(fixture()["findings"])

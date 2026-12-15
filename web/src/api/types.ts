@@ -139,8 +139,8 @@ export interface Comparison {
   unverified?: FixedFinding[];
 }
 
-/** A built-in scope: a parser family (sql, mojo, jinja) from `parser_coverage`, or a container scope
- * (dockerfile, compose, image-config) from `container_coverage`. */
+/** A built-in scope: a parser family (sql, mojo, jinja, and python when partial) from `parser_coverage`, or a
+ * container scope (dockerfile, compose, image-config) from `container_coverage`. */
 export interface BuiltinScope {
   status: string;
   targets: number;
