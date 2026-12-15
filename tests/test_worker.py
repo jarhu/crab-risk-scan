@@ -120,6 +120,17 @@ class WorkerUnitTests(unittest.TestCase):
             self.skipTest("symlinks are not supported here")
         self.assertEqual(self.labels(directory=linked), [])
 
+    def test_path_labels_skip_reftable_repositories(self):
+        # A reftable repository's HEAD names a placeholder branch, refs/heads is a file, and refs live
+        # in .git/reftable, which the worker does not read. The scan gets no labels rather than wrong ones.
+        demo = self.root / "demo"
+        (demo / ".git/refs").mkdir(parents=True)
+        (demo / ".git/refs/heads").write_text("synthetic reftable marker\n", encoding="ascii", newline="\n")
+        (demo / ".git/reftable").mkdir()
+        (demo / ".git/HEAD").write_text("ref: refs/heads/.invalid\n", encoding="ascii", newline="\n")
+        self.assertEqual(self.labels(), [])
+        self.assertEqual(self.labels({"branch": "main"}), ["--branch", "main"])
+
     def test_path_labels_pair_revision_and_branch_from_one_head(self):
         from crab_risk_scan.analysis import checkout
         demo = self.root / "demo"
