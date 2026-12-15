@@ -128,7 +128,7 @@ A token created through the API stays valid only while its creator is active and
 
 ## Workers
 
-Path jobs accept optional caller-supplied labels in `options`, for example `{"revision":"abc123","branch":"feature/demo"}`. Use them for a known checkout snapshot. The worker does not verify these labels against the filesystem. Git jobs use the checked-out revision and requested ref instead.
+A path job of a Git checkout labels its scan with the commit and branch that the job directory's own `.git/HEAD` names; a detached HEAD gives the commit only. The worker reads `HEAD`, the loose ref and `packed-refs` as bounded files when the job starts. It does not run git, follow a `.git` file (worktrees, submodules) or symbolic link, or check the work tree against HEAD. A subdirectory of a checkout, a branch without a commit, and a directory without `.git` get no labels; a branch name that `options.branch` would reject ([API reference](api.md#jobs-and-workers)) is left out. Path jobs also accept caller-supplied labels in `options`, for example `{"revision":"abc123","branch":"feature/demo"}`, for a snapshot without its own `.git` or to override HEAD. Each given label replaces the value from HEAD, is not compared with it, and is not verified against the filesystem. Git jobs use the checked-out revision and requested ref instead.
 
 ```sh
 crab-risk-scan worker --server https://crab.example.com \
@@ -198,7 +198,7 @@ A credential finding without a credential identity (`credential_identity` is abs
 
 ## Finding history and ownership
 
-The server tracks each finding's state across the scans of a stream: one project, target, repository, branch and scan root. A finding is `open` while present, `unverified` when it disappears from a scan that cannot verify the fix, and `resolved` when a scan without errors and with comparable coverage no longer reports it. A scan with any error verifies no absence. A later detection reopens a resolved finding. History follows the time each scan ran, so late uploads and retried jobs replay in order, and re-runs of an old commit do not change the current state. The WebUI shows this history on the finding page. The [API reference](api.md#finding-history) describes the endpoints.
+The server tracks each finding's state across the scans of a stream: one project, target, repository, branch and scan root. A finding is `open` while present, `unverified` when it disappears from a scan that cannot verify the fix, and `resolved` when a scan without errors and with comparable coverage no longer reports it. A scan with any error verifies no absence. A later detection reopens a resolved finding. History follows the time each scan ran, so late uploads and retried jobs replay in order, and re-runs of an old commit do not change the current state. A path job of a Git checkout records the checkout's branch ([workers](#workers)), so its stream is separate from that of job scans of the same directory stored without a branch; see [upgrading to checkout labels on path jobs](roadmap.md#upgrading-to-checkout-labels-on-path-jobs). The WebUI shows this history on the finding page. The [API reference](api.md#finding-history) describes the endpoints.
 
 Reports produced with `--service-map` or `--codeowners` carry per-finding ownership. The server stores it with each finding for the `service`, `owner` and `ownership` filters. Report downloads recount the ownership summary under the current exceptions. Ownership never grants access: a user named in CODEOWNERS still needs a project role.
 
