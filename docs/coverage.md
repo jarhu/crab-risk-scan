@@ -29,7 +29,8 @@ in JSON, and `dockerfile-build` when `--dockerfile-build-checks` is passed. `com
 supplied; `partial` records why the scope could not be fully evaluated and sets exit 2 even when another
 scope found a risk, except for `dockerfile_user_inherited` (below). Counts precede policy filtering. Checkov and Trivy keep their separate `imports` entries.
 `parser_coverage` records the parser-backed SQL, Mojo and Jinja families the same way. It has a `python` scope only
-when some `.py` file was not checked, and that scope is then always `partial`. `skipped` with
+when some `.py` file was not checked, and that scope is then always `partial`. Unlike the other partial scopes, a file that Python cannot
+parse or decode sets exit 2 only with `--engines all`; an oversized or unreadable file still does by default ([#142](https://github.com/jarhu/crab-risk-scan/issues/142)). `skipped` with
 `parser_not_installed` or `grammar_not_configured` means applicable files were present but not read; it
 fails the scan only with `--engines all`. Reports then say coverage is incomplete, SARIF adds a
 `coverage/skipped` notification, the server's scan page lists the family under Coverage, and the server's
