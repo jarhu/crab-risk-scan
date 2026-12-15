@@ -138,7 +138,7 @@ crab-risk-scan worker --server https://crab.example.com \
 
 The worker reads its token from the `CRAB_WORKER_TOKEN` environment variable, which keeps it out of process listings; `--token` exists but exposes the token on the command line. The startup line names only the server's scheme, host and port, never the path or query of `--server`.
 
-A successful job means the report was delivered. Check the last line of the job log for scan completeness, finding and error counts, and the scanner exit status.
+A successful job means the report was delivered. The job's `scan_status` and `scan_errors` ([API reference](api.md#jobs-and-workers)) and the Jobs view show whether that scan is incomplete and how many errors it has; the last line of the job log adds the finding count and the scanner exit status.
 
 Set `CRAB_CACHE_DIR` in the worker process to the trusted, prepared Trivy and OSV database cache outside all checkouts. There is no `worker --cache-dir` flag. For credential triage, the worker also needs `CRAB_CREDENTIAL_KEY`, described below. Neither setting on the API process changes a separate worker container’s environment.
 
