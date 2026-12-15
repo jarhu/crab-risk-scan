@@ -97,7 +97,7 @@ ScanDetail adds `imports`, `errors`, `comparison`, `target`, `repository`, `tool
 | GET /projects/{key}/findings | `status=open\|unverified\|resolved` (comma-separated, default `open`), `branch?`, `severity?` | `{items: [HistoryEntry], total, pending}`, most recently seen first | viewer |
 | GET /projects/{key}/findings/{fingerprint} | | `{fingerprint, review, streams: [HistoryEntry]}`, or 404 | viewer |
 
-History follows each fingerprint through a stream: the scans of one project with the same target, repository, branch and scan root. Runner uploads use the `X-Crab-Scan-Root` header, git jobs use `""`, path jobs use `path:` plus the source path, and uploads without the header share a stream with a null root. A path job's branch is the one its checkout's `.git/HEAD` names, or `options.branch`, or null. Scans replay in order of `scanned_at`; a re-run of a revision already in the stream sorts at that revision's first scan, so it never reopens or resolves findings.
+History follows each fingerprint through a stream: the scans of one project with the same target, repository, branch and scan root. Runner uploads use the `X-Crab-Scan-Root` header, git jobs use `""`, path jobs use `path:` plus the source path, and uploads without the header share a stream with a null root. A path job's branch is `options.branch`, else the branch its checkout's own `.git/HEAD` names (see [workers](server.md#workers)), else null; a branch without a commit, or with a name that `options.branch` would reject, gives null. Scans replay in order of `scanned_at`; a re-run of a revision already in the stream sorts at that revision's first scan, so it never reopens or resolves findings.
 
 | Status | Meaning |
 |---|---|
