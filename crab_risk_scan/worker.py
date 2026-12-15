@@ -494,6 +494,22 @@ class Worker:
                     stop_scan(process)
         return code, tail(log_path.read_bytes().decode("utf-8", "replace"))
 
+    @staticmethod
+    def checkout_labels(directory):
+        """(revision, branch) that the job directory's own .git/HEAD claims, each None when unknown.
+
+        HEAD is read once, at job start, as bounded untrusted files: git is not run, .git files and
+        symlinks are not followed, and nothing is checked against the work tree. A directory inside a
+        checkout has no .git of its own and gets no labels. An unborn branch (no commit yet) gets none,
+        so a scan never carries a branch without a revision from the same HEAD. A branch name that is
+        not a safe label is dropped. The values are not logged.
+        """
+        # Imported here: the CLI imports this module at every start, and a scan loads no analysis module.
+        from .analysis import checkout
+        revision = checkout.read_head(directory)
+        branch = checkout.read_branch(directory) if revision else None
+        return revision, branch if branch and valid_snapshot_label("branch", branch) else None
+
     def execute(self, job, workdir, heartbeat):
         source, options = job.get("source") or {}, job.get("options") or {}
         if not isinstance(source, dict) or not isinstance(options, dict):
@@ -518,10 +534,12 @@ class Worker:
         else:
             raise JobError("unsupported source type")
         if source["type"] in ("path", "project_path"):
-            revision, branch = options.get("revision"), options.get("branch")
             for field in ("revision", "branch"):
                 if field in options and not valid_snapshot_label(field, options[field]):
                     raise JobError("invalid path job revision or branch")
+            # Explicit labels win per field and are not compared with HEAD.
+            revision, branch = self.checkout_labels(directory)
+            revision, branch = options.get("revision", revision), options.get("branch", branch)
         output = workdir / "out"
         output.mkdir(mode=0o700)
         code, log = self.run_scan(self.command(directory, output, options, revision, branch, repository),
