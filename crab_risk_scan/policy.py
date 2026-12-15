@@ -361,10 +361,11 @@ def dockerfile_unevaluated_rules(head):
 
 
 def credential_producers(report):
-    """Whether every credential from each producer has a keyed identity."""
+    """Whether every key-dependent credential from each producer has a keyed identity; image secrets never use
+    the key."""
     result = {}
     for hit in report.get("findings", ()):
-        if credential(hit):
+        if credential(hit) and "image_secret" not in hit:
             producer = hit["producer"]
             result[producer] = result.get(producer, True) and exception_eligible(hit)
     return result

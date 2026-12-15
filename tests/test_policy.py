@@ -12,9 +12,10 @@ import jsonschema
 
 from crab_risk_scan import engines, enrich
 from crab_risk_scan import report_schema
-from crab_risk_scan.policy import (MAX_SCOPE_PATHS, MAX_SCOPES, PolicyError, apply_rules, dockerfile_unevaluated_rules,
-                                   exit_status, finding_parts, license_acceptable, parse_exceptions, parse_policy,
-                                   reevaluate)
+from crab_risk_scan.policy import (MAX_SCOPE_PATHS, MAX_SCOPES, PolicyError, apply_rules, comparable_scopes,
+                                   credential_producers, dockerfile_unevaluated_rules, exit_status, finding_parts,
+                                   license_acceptable, parse_exceptions, parse_policy, reevaluate, stable_ids,
+                                   verified_absence)
 from crab_risk_scan.reporting import collect
 from test_reports import ROOT, cli, validate
 
@@ -668,3 +669,31 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(json.loads(run.stdout)["passed"])
         run = cli("gate", saved, "--fail-on", "none")
         self.assertEqual(run.returncode, 1, run.stderr + run.stdout)
+
+
+class CredentialScopeTests(unittest.TestCase):
+    BUILD = {"producer": "crab", "rule": "CRAB-BUILD-002", "category": "iac", "fingerprint": "d" * 64,
+             "credential_identity": "hmac-sha256-v1"}
+    IMAGE_SECRET = {"producer": "crab", "rule": "CRAB-IMGSEC-aws-access-key", "category": "secrets",
+                    "fingerprint": "e" * 64, "image_digest": "sha256:" + "0" * 64, "image_secret": {}}
+
+    def report(self, *findings, key_id="1" * 64):
+        return {"tool": {"name": "crab-risk-scan", "version": "0"}, "target": "app", "repository": REPOSITORY,
+                "imports": [], "errors": [], "findings": [dict(f) for f in findings], "credential_key_id": key_id}
+
+    def test_image_secrets_do_not_affect_key_continuity(self):
+        # Image secret fingerprints never depend on CRAB_CREDENTIAL_KEY.
+        self.assertEqual(credential_producers(self.report(self.BUILD, self.IMAGE_SECRET)), {"crab": True})
+        self.assertEqual(credential_producers(self.report(self.IMAGE_SECRET)), {})
+        unkeyed = {"producer": "gitleaks", "rule": "generic-api-key", "category": "secrets"}
+        self.assertEqual(credential_producers(self.report(unkeyed)), {"gitleaks": False})
+
+    def test_removed_keyed_credential_is_fixed_beside_an_image_secret(self):
+        removed = dict(self.BUILD, fingerprint="f" * 64)
+        base = self.report(self.BUILD, removed, self.IMAGE_SECRET)
+        head = self.report(self.BUILD, self.IMAGE_SECRET)
+        covered = comparable_scopes(base, head)
+        self.assertIn(("crab", "credential_identity"), covered)
+        self.assertTrue(verified_absence(removed, covered, stable_ids(base["findings"]), set()))
+        rotated = comparable_scopes(base, dict(head, credential_key_id="2" * 64))
+        self.assertNotIn(("crab", "credential_identity"), rotated)
