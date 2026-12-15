@@ -12,6 +12,8 @@ Opengrep engine scans now record `crab-opengrep-v3` ([#265](https://github.com/j
 
 OSV findings without a recognized severity can now receive a [CVSS v3 base severity](coverage.md#osv-severity) from their own advisory ([#150](https://github.com/jarhu/crab-risk-scan/issues/150)). A new scan or reimport can therefore fail a severity gate that previously passed. Fingerprints stay the same. Re-evaluating a saved CRAB report uses its recorded severity.
 
+Checkov findings now name the upstream check and link its source at the pinned release ([#141](https://github.com/jarhu/crab-risk-scan/issues/141)) when the report's check name matches CRAB's catalogue for Checkov 3.2.495. Fingerprints, severities, exceptions, baselines and the policy result stay the same. SARIF rule descriptions, annotations and rendered reports change text, and Report Analysis previews of new scans need fresh consent because `message` and `help_uri` are sent fields. Reports saved earlier keep the generic message; rescan to refresh.
+
 Schema 3 adds optional `policy.unknown_below_threshold`. Update strict readers before ingesting reports with unscored findings and an explicit severity cutoff.
 
 `ci --server http://x.localhost` now exits 2 before scanning because a resolver may send subdomains of `localhost` to DNS. Use HTTPS for those names. For local plain HTTP use `localhost`, `127.0.0.1` or `[::1]`. CI uploads and worker requests to those plain HTTP endpoints now bypass proxies. An active network policy still requires an explicitly allowed numeric loopback origin. See [#197](https://github.com/jarhu/crab-risk-scan/issues/197) and [#198](https://github.com/jarhu/crab-risk-scan/issues/198).
