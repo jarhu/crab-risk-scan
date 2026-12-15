@@ -84,9 +84,66 @@ class DetectorTests(unittest.TestCase):
             "& git -c 'irm $u | iex'": [],
             "cmd /c \"powershell -c irm $u | iex\"": [],
         }
+        self.assert_cases(cases)
+
+    def assert_cases(self, cases):
         for source, lines in cases.items():
             with self.subTest(source=source):
                 self.assertEqual(hits(source), [(RULE, line) for line in lines])
+
+    def test_call_operator_with_a_quoted_command_name(self):
+        # The literal content of `& '...'` names the command (#128 review).
+        self.assert_cases({
+            "irm $u | & 'iex'": [1],
+            'irm $u | & "Invoke-Expression"': [1],
+            "irm $u | . 'Microsoft.PowerShell.Utility\\Invoke-Expression'": [1],
+            "& 'iex' (irm $u)": [1],
+            '& "IEX" $(iwr $u)': [1],
+            # Ordinary string arguments and pipeline expressions are not command names.
+            "Write-Output 'iex' (irm $u)": [],
+            "irm $u | Write-Output 'iex'": [],
+            "& 'iex' { irm $u }": [],
+            "irm $u | & \"$cmd\"": [],
+        })
+
+    def test_bare_fetch_names_only_in_command_position(self):
+        # A bare `irm` argument is a literal string, not a fetch (#128 review).
+        self.assert_cases({
+            "Write-Host irm | iex": [],
+            "echo curl | iex": [],
+            "Write-Output 'irm' | iex": [],
+            "& 'Write-Host' irm | iex": [],
+            "& 'Write-Host' irm": [],
+            "Get-Item -Path wget | iex": [],
+            "Write-Host . iwr | iex": [],
+            "Write-Host x, Invoke-WebRequest | iex": [],
+            # Command positions: group start, after a separator, an assignment or a call operator.
+            "$s = irm $u | iex": [1],
+            "$s = & irm $u | iex": [1],
+            ". iwr $u | iex": [1],
+            "Write-Host x; irm $u | iex": [1],
+            "Test-Path $p && irm $u | iex": [1],
+            "Write-Host x\nirm $u | iex": [2],
+            "if ($ok) { irm $u | iex }": [1],
+            # Download member calls stay fetches in expression positions.
+            "Write-Output $w.DownloadString($u) | iex": [1],
+        })
+
+    def test_start_process_command_line_quoting(self):
+        # -ArgumentList is the child's raw command line: its double quotes group arguments (#128 review).
+        self.assert_cases({
+            "Start-Process pwsh -ArgumentList '-Command \"irm $u | iex\"'": [1],
+            "Start-Process pwsh -ArgumentList '-NoProfile','-Command','\"irm $u | iex\"'": [1],
+            "saps pwsh '-c \"iex (irm \\\"https://example.invalid/a.ps1\\\")\"'": [1],
+            "Start-Process pwsh -ArgumentList '-Command Write-Host \"a;\" irm $u \"| iex\"'": [1],
+            "Start-Process pwsh -ArgumentList @'\n-Command \"\nWrite-Host x\nirm $u | iex\"\n'@\n": [4],
+            # An escaped quote stays a quote in the child: a string literal there.
+            "Start-Process pwsh -ArgumentList '-Command \"Write-Host \\\"irm $u | iex\\\"\"'": [],
+            "Start-Process pwsh -ArgumentList \"-Command 'irm $u | iex'\"": [],
+            # A direct invocation passes the quotes to the child, which outputs a string literal.
+            "pwsh -Command '\"irm $u | iex\"'": [],
+            "& pwsh -c '\"irm $u | iex\"'": [],
+        })
 
     def test_multi_line_pipeline_reports_the_executor_line(self):
         self.assertEqual(hits("$x = 1\nInvoke-RestMethod $u |\n    Out-String |\n    Invoke-Expression\n"),
@@ -138,7 +195,8 @@ class DetectorTests(unittest.TestCase):
     def test_linear_on_large_input(self):
         # Shapes that would be quadratic with backtracking or rescanning stay fast at the 1 MiB file limit.
         for source in ("$a = " * (LIMIT // 5), "(" * 200 + "}" * LIMIT, "[" * LIMIT, '"$(x)' * (LIMIT // 5),
-                       "iex " + "(x) " * (LIMIT // 4), "\n" * LIMIT):
+                       "iex " + "(x) " * (LIMIT // 4), "\n" * LIMIT, "saps pwsh '-c " + "\\" * LIMIT + "'",
+                       "Write-Host " + "irm " * (LIMIT // 4)):
             with self.subTest(source=source[:6]):
                 self.assertEqual(hits(source), [])
 
