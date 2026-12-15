@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -816,6 +818,69 @@ class FindingTests(ServerCase):
         self.assertTrue(docx.content.startswith(b"PK"))
         self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format=pdf").status_code, 422)
         self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format=docx&template=../x.docx").status_code, 422)
+
+    def test_report_downloads_label_the_policy_as_recorded_at_scan_time(self):
+        # #139: the stored gate result sits beside the current counts, labelled. #277: Generated is the scan time.
+        from crab_risk_scan.reports import summary
+
+        scanned_at = "2026-01-02T03:04:05Z"
+        uploaded = fixture()
+        response = self.client.post("/api/v1/projects/demo/scans", json={"report": uploaded},
+                                    headers={"Authorization": f"Bearer {self.admin}", "X-Crab-Scanned-At": scanned_at})
+        self.assertEqual(response.status_code, 201, response.text)
+        scan = response.json()["id"]
+        secret = fingerprint("aws-access-token")
+        self.ok("PUT", f"/projects/demo/exceptions/{secret}", json={"status": "false_positive", "reason": "Test"})
+
+        current = self.call("GET", f"/scans/{scan}/report?format=json").json()
+        self.assertEqual(current["policy"], uploaded["policy"])
+        self.assertEqual(self.ok("GET", f"/scans/{scan}")["policy"], uploaded["policy"])
+        counts = summary.counts(current)
+        self.assertNotEqual(counts["suppressed"], uploaded["policy"]["suppressed"])
+        note = summary.scan_time_note(counts)
+        self.assertIn(f"counts {counts['total']} open and {counts['suppressed']} suppressed.", note)
+
+        def download(fmt, template=None):
+            query = f"format={fmt}" + (f"&template={template}" if template else "")
+            response = self.call("GET", f"/scans/{scan}/report?{query}")
+            self.assertEqual(response.status_code, 200, response.text[:200])
+            return response
+
+        technical = download("markdown").text
+        self.assertIn(f"| Generated | {scanned_at} |", technical)
+        self.assertIn(f"Actionable findings: {uploaded['policy']['actionable']}. "
+                      f"Suppressed: {uploaded['policy']['suppressed']}.", technical)
+        self.assertIn(f">\n> {note}\n", technical)
+        self.assertIn(f"| **Total open** | **{counts['total']}** |", technical)
+        self.assertIn(f"| Suppressed | {counts['suppressed']} |", technical)
+        self.assertIn(summary.SCAN_TIME_LISTS, technical)
+        executive = download("markdown", "executive").text
+        self.assertIn(f"generated {scanned_at}.", executive)
+        self.assertIn(f">\n> {note}\n", executive)
+        self.assertIn(f"| Suppressed by exception | {counts['suppressed']} |", executive)
+        for template in ("technical", "executive"):
+            page = download("html", template).text
+            data = json.loads(re.search(r'id="crab-data">(.*?)</script>', page, re.S).group(1))
+            self.assertEqual(data["policy"]["note"], note)
+            self.assertEqual(data["policy"]["actionable"], uploaded["policy"]["actionable"])
+        self.assertIn(scanned_at, page)
+        self.assertEqual(download("vex").json()["metadata"]["timestamp"], scanned_at)
+        sarif = download("sarif").json()
+        self.assertNotIn("scan time", json.dumps(sarif))
+        try:
+            import docx
+        except ImportError:
+            self.skipTest("python-docx is not installed")
+        for template in ("technical", "executive"):
+            data = download("docx", template).content
+            document = docx.Document(io.BytesIO(data))
+            text = "\n".join([p.text for p in document.paragraphs]
+                             + [cell.text for table in document.tables for row in table.rows for cell in row.cells])
+            self.assertIn(note, text)
+            self.assertIn("Actionable findings at scan time", text)
+            self.assertEqual(document.core_properties.created.isoformat()[:19], scanned_at[:19])
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                self.assertEqual({info.date_time for info in archive.infolist()}, {(2026, 1, 2, 3, 4, 4)})
 
 
 class JobTests(ServerCase):

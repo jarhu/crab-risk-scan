@@ -176,7 +176,8 @@ def download_report(scan_id: int, format: str = Query("json"), template: str | N
         raise ApiError(422, "template must be technical or executive")
     scan, project = load_scan(db, principal, scan_id)
     report = service.apply_exceptions(service.unpack(scan.report_gz), service.project_exceptions(db, project.id))
-    options = {"generated_at": service.iso(scan.scanned_at or scan.created_at)}
+    # Findings carry the current exceptions; the stored policy result is labelled as recorded at scan time.
+    options = {"generated_at": service.iso(scan.scanned_at or scan.created_at), "scan_time_policy": True}
     db.commit()
     if template is not None:
         options["template"] = template
