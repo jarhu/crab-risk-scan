@@ -404,6 +404,26 @@ class EvaluationTests(unittest.TestCase):
         fixed = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]["fixed"]
         self.assertEqual([f["path"] for f in fixed], ["tests/run.sh"])
 
+    def test_scoped_drop_leaves_an_out_of_scope_fix_unverified(self):
+        # disabled_rules carries no path, so a scoped drop withholds verification of the rule everywhere.
+        engine = {"origin": "engine", "status": "complete", "version": "0.11.0",
+                  "rule_pack": engines.REGISTRY["shellcheck"].rule_pack}
+        self.scoped_inputs(engine)
+        self.inputs = self.inputs[:1]
+        base = self.save("base.json", self.run_collect(repository=REPOSITORY))
+        # run.sh, outside the scope, is fixed; tests/run.sh is still reported and dropped by the scope.
+        self.save("shellcheck.json", [{"code": 2086, "level": "warning", "file": "tests/run.sh", "line": 2,
+                                       "endLine": 2, "column": 6, "endColumn": 8}])
+        policy = self.save("scoped.json", SCOPED)
+        head = self.run_collect(new_since=base, policy=policy, repository=REPOSITORY)
+        self.assertEqual(head["policy"]["disabled_rules"], ["shellcheck/SC2086"])
+        self.assertEqual(head["comparison"]["fixed"], [])
+        self.assertEqual(sorted(f["path"] for f in head["comparison"]["unverified"]), ["run.sh", "tests/run.sh"])
+        # Without the scope the out-of-scope absence is a fix.
+        plain = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]
+        self.assertEqual([f["path"] for f in plain["fixed"]], ["run.sh"])
+        self.assertEqual(plain["unverified"], [])
+
     def test_exceptions_expiry_stale_and_review_scope(self):
         base = self.run_collect()
         ctr, = self.find(base, "CRAB-CTR-001")
