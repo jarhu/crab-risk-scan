@@ -157,6 +157,48 @@ class AnalysisContractTests(unittest.TestCase):
         os.symlink(real / ".git/refs", dir_link / ".git/refs")
         self.assertIsNone(checkout.read_head(dir_link))
 
+    def test_checkout_branch_attached_nested_and_refused(self):
+        self.assertIsNone(checkout.read_branch(self.root))
+        git = write_git_dir(self.root)
+        self.assertEqual(checkout.read_branch(self.root), "main")
+        write_git_dir(self.root, branch="feature/nested")
+        self.assertEqual(checkout.read_branch(self.root), "feature/nested")
+        # An unborn branch has a name but no commit; read_head tells the two apart.
+        (git / "HEAD").write_text("ref: refs/heads/unborn\n", encoding="ascii", newline="\n")
+        self.assertEqual((checkout.read_branch(self.root), checkout.read_head(self.root)), ("unborn", None))
+        (git / "HEAD").write_bytes(b"ref: refs/heads/main\r\n")
+        self.assertEqual(checkout.read_branch(self.root), "main")
+        # The name is a valid ref but not yet a safe argument; the worker filters it further.
+        (git / "HEAD").write_text("ref: refs/heads/-x\n", encoding="ascii", newline="\n")
+        self.assertEqual(checkout.read_branch(self.root), "-x")
+        for head in (SHA, "ref: refs/remotes/origin/main", "ref: refs/tags/v1", "ref: refs/heads/",
+                     "ref: refs/heads/../main", "ref: refs/heads/a/../b", "ref: refs/heads/a b", "ref: main", ""):
+            with self.subTest(head=head):
+                (git / "HEAD").write_text(head + "\n", encoding="ascii", newline="\n")
+                self.assertIsNone(checkout.read_branch(self.root))
+        (git / "HEAD").write_bytes(b"ref: refs/heads/" + b"a" * checkout.HEAD_LIMIT)
+        self.assertIsNone(checkout.read_branch(self.root))
+        (git / "HEAD").write_bytes(b"ref: refs/heads/\xffmain\n")
+        self.assertIsNone(checkout.read_branch(self.root))
+
+        other = self.folder / "other"
+        other.mkdir()
+        (other / ".git").write_text("gitdir: ../elsewhere\n", encoding="ascii", newline="\n")
+        self.assertIsNone(checkout.read_branch(other))
+        if not symlinks_supported(self.folder):
+            return
+        real = self.folder / "real"
+        real.mkdir()
+        write_git_dir(real)
+        linked = self.folder / "linked"
+        linked.mkdir()
+        os.symlink(real / ".git", linked / ".git")
+        self.assertIsNone(checkout.read_branch(linked))
+        head_link = self.folder / "head-link"
+        (head_link / ".git").mkdir(parents=True)
+        os.symlink(real / ".git/HEAD", head_link / ".git/HEAD")
+        self.assertIsNone(checkout.read_branch(head_link))
+
     def test_revision_conflict_mismatch_unknown_and_accept_flag(self):
         check = checkout.revision_check
         self.assertEqual(check(SHA, SHA, None), "checkout_match")
