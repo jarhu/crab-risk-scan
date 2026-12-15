@@ -31,8 +31,9 @@ def python_tls(source):
                       node.col_offset, node.end_col_offset, node.end_lineno)
 
 
-# Names added for #143, case-insensitively (ASCII only, so look-alikes such as the Kelvin sign do not match).
-_DOCKERFILE_NAME = re.compile(r"dockerfile(?:[._-].+)?|containerfile(?:\..+)?|.+\.dockerfile",
+# Names added for #143, case-insensitively (ASCII only, so look-alikes such as the Kelvin sign do not match). A bare
+# .dockerfile matches, like .Dockerfile.
+_DOCKERFILE_NAME = re.compile(r"dockerfile(?:[._-].+)?|containerfile(?:\..+)?|.*\.dockerfile",
                               re.IGNORECASE | re.ASCII | re.DOTALL)
 IGNORE_SUFFIXES = (".dockerignore", ".containerignore")
 # A newly accepted spelling whose last extension names another language, data, document, media, archive, binary or
