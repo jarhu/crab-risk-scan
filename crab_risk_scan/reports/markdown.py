@@ -65,10 +65,11 @@ def policy_lines(model):
                 "incomplete": "Scan incomplete. Errors occurred, so the result is not conclusive."}[status]
     lines = [f"> [!{marker}]", f"> **{headline}** Threshold: {esc(policy['minimum_severity'])}. "
              f"Actionable findings: {policy['actionable']}. Suppressed: {policy['suppressed']}."]
+    if policy.get("note"):
+        # Right after the counts it qualifies, so a long violation list cannot separate them.
+        lines += [">", f"> {esc(policy['note'])}"]
     for text in policy["violations"]:
         lines.append(f"> - {esc(text)}")
-    if policy.get("note"):
-        lines += [">", f"> {esc(policy['note'])}"]
     return lines + [""]
 
 
