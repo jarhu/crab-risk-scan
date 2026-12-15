@@ -84,6 +84,26 @@ class ReportTests(unittest.TestCase):
                              {"bandit": 2, "opengrep": 2, "psscriptanalyzer": 3})
             self.assertEqual(result["findings"], [])
 
+    def test_cli_generation_time_uses_the_utc_form_of_ci_and_the_server(self):
+        # #139: scan and report write YYYY-MM-DDTHH:MM:SSZ, like `ci` and server downloads, not +00:00.
+        stamp = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+        with tempfile.TemporaryDirectory() as target, tempfile.TemporaryDirectory() as out:
+            Path(target, "app.py").write_text("print('synthetic')\n", encoding="utf-8")
+            for command in (["scan", target, "--engines", "none"], ["report", ROOT / "tests/fixtures/report-v3.json"]):
+                with self.subTest(command=command[0]):
+                    names = [Path(out, f"{command[0]}.{suffix}") for suffix in ("md", "vex.json", "html")]
+                    run = cli(*command, *(arg for name in names for arg in ("--output", name)))
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    markdown, vex, page = (name.read_text(encoding="utf-8") for name in names)
+                    self.assertRegex(markdown, rf"\n\| Generated \| {stamp} \|\n")
+                    self.assertRegex(json.loads(vex)["metadata"]["timestamp"], rf"^{stamp}$")
+                    data = json.loads(re.search(r'id="crab-data">(.*?)</script>', page, re.S).group(1))
+                    self.assertRegex(data["meta"]["generated_at"], rf"^{stamp}$")
+                    for text in (markdown, vex, page):
+                        self.assertNotIn("+00:00", text)
+                    stdout = cli(*command, "--format", "markdown")
+                    self.assertRegex(stdout.stdout, rf"\n\| Generated \| {stamp} \|\n")
+
     def test_zero_targets_and_unreported_targets_are_distinct(self):
         empty = {"errors": [], "results": []}
         self.assertIsNone(adapters.bandit(empty, None).targets)

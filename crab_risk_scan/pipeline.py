@@ -1229,7 +1229,8 @@ def write_report_outputs(report, args, sboms=None, image_sboms=None):
     sboms = sboms or {}
     image_sboms = image_sboms or {}
     template = _template(getattr(args, "template", None))
-    generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    # The same form as `ci` and server downloads.
+    generated_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     paths = output_paths(args, sboms, image_sboms)
     explicit = getattr(args, "format", None)
     if not paths:
