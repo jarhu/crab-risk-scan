@@ -130,7 +130,7 @@ jq -c '.policy | {actionable, include_review, violations}' "$WORK/r1/report.json
 ```text
 ## Prioritized findings
 
-Order: known exploited and malicious first, then severity, EPSS and CVSS.
+Order: known exploited and malicious first, then severity, EPSS and CVSS. One row per correlation group; the details below list every observation.
 
 | # | Severity | Finding | Location | Signals | Fix |
 |---|---|---|---|---|---|
@@ -138,10 +138,9 @@ Order: known exploited and malicious first, then severity, EPSS and CVSS.
 | 2 | High | opengrep/crab-browser-html-flow | app.js:2 |  |  |
 | 3 | High | CRAB-DEMO-001 in crab-demo-leaf 1.0.0 | package-lock.json |  |  |
 | 4 | Medium | crab/CRAB-CTR-001 | Dockerfile:2 |  |  |
-| 5 | Medium | bandit/B323 | client.py:4 |  |  |
-| 6 | Medium | crab/CRAB-PY-001 | client.py:4 |  |  |
+| 5 | Medium | crab/CRAB-PY-001 \(also B323\) | client.py:4 |  |  |
 
-{"actionable":6,"include_review":true,"violations":[{"gate":"severity","count":6},{"gate":"kev","count":1}]}
+{"actionable":5,"include_review":true,"violations":[{"gate":"severity","count":5},{"gate":"kev","count":1}]}
 ```
 
 The medium advisory comes first because KEV lists it: known exploited and malicious findings rank above severity, then EPSS and CVSS break ties ([shared content](../reporting.md#shared-content)). Without `--policy`, the default policy fails on every unsuppressed finding, review signals included, and the KEV gate counts the listed advisory again. A [policy file](../integrations.md#policy-exceptions-and-gates) can raise the threshold, set `include_review: false` or add an EPSS gate.
@@ -156,7 +155,7 @@ grep -E '^(## |### |- |Dependency paths)' "$WORK/r1-remediation.md"
 
 ```text
 exit 0
-- Policy violation: severity (6)
+- Policy violation: severity (5)
 - Policy violation: kev (1)
 ## package-lock.json: crab-demo-leaf 1.0.0 (npm)
 Dependency paths: not supplied.
@@ -180,16 +179,16 @@ jq -c '.groups[] | select(.observations | length > 1) | .observations' "$WORK/r1
 ```
 
 ```text
-{"findings":6,"groups":5,"actionable":6}
+{"findings":6,"groups":5,"actionable":5}
 ["1fa5a64d0eca8a0447b10388e384d006823f4c3cf7d7ac18972a325287c5e633","4a2ab9741983494255f37237252fc874054b865bad624e939c3e13dc0605fffe"]
 ```
 
-The multi-member group holds `crab/CRAB-PY-001` and `bandit/B323`: two producers flagged the same file and byte extent. Grouping links them but removes nothing, so the gate still counts six findings in five groups ([#132](https://github.com/jarhu/crab-risk-scan/issues/132)). Exceptions also work per fingerprint: accepting `CRAB-PY-001` leaves `B323` open.
+The multi-member group holds `crab/CRAB-PY-001` and `bandit/B323`: two producers flagged the same file and byte extent. Grouping removes no finding: the report keeps six findings with their own fingerprints, but the gate, the summary counts and the prioritized table count five groups ([#132](https://github.com/jarhu/crab-risk-scan/issues/132)). The prioritized table shows the pair as one row, `crab/CRAB-PY-001 (also B323)`, and the detail tables, CSV and SARIF still list both. Exceptions still work per fingerprint: accepting `CRAB-PY-001` leaves `B323` open, so the group still counts until both are accepted.
 
 | Unit | What it is | Where |
 |---|---|---|
-| Observation | One producer's finding with one fingerprint. Gates, exceptions, comparisons and per-finding exports count observations. | `findings[]` |
-| Correlation group | Observations of one issue: the TLS pair `crab/CRAB-PY-001` and `bandit/B323` on the same byte extent (the only source pair CRAB correlates), or the same package URL and version in the same manifest or image with equal advisory IDs or aliases. The group carries the highest member severity. | `groups[]` |
+| Observation | One producer's finding with one fingerprint. Exceptions, comparisons, detail tables, CSV rows, SARIF and Code Quality work per observation. | `findings[]` |
+| Correlation group | Observations of one issue: the TLS pair `crab/CRAB-PY-001` and `bandit/B323` on the same byte extent (the only source pair CRAB correlates), or the same package URL and version in the same manifest or image with equal advisory IDs or aliases. The group carries the highest member severity. Policy gates, summary counts and prioritized tables count groups, each from its unsuppressed members; CSV marks each row's `group`. | `groups[]` |
 | Remediation action | One package in one manifest, with one or more proposed changes, the advisories each addresses and the observations behind them | `crab-risk-scan remediation` |
 
 ### 7. Review exceptions and their expiry
@@ -231,13 +230,13 @@ echo "exit $?"
   "minimum_severity": "unknown",
   "new_only": false,
   "include_review": true,
-  "actionable": 5,
+  "actionable": 4,
   "suppressed": 1,
   "disabled_findings": 0,
   "violations": [
     {
       "gate": "severity",
-      "count": 5
+      "count": 4
     },
     {
       "gate": "kev",
@@ -259,7 +258,7 @@ exit 1
 
 | Result | Meaning | Action |
 |---|---|---|
-| `suppressed: 1` | The `not_affected` entry suppresses `trivy/CRAB-DEMO-001`, so 5 of 6 findings remain actionable | Re-review before it expires |
+| `suppressed: 1` | The `not_affected` entry suppresses `trivy/CRAB-DEMO-001`, so 4 of the 5 groups remain actionable | Re-review before it expires |
 | `expired_exceptions` | The entry for `crab/CRAB-CTR-001` expired, so that finding counts again | Review again and renew with a new date, or fix |
 | `stale_exceptions` | The entry matches no finding in this report | Find out why before you delete it: the code was fixed, the flagged lines or path changed, or the producer did not run. A stale entry is not evidence of a fix. |
 

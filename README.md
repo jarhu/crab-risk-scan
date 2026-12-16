@@ -58,7 +58,7 @@ Every finding in the JavaScript Object Notation (JSON) report carries `category`
 
 | To get | You need | Network access |
 |---|---|---|
-| The built-in checks for Python TLS contexts, Dockerfile users and HTML form actions | Only CRAB | None |
+| The built-in checks for Python TLS contexts, Dockerfile users, HTML form actions and PowerShell download-and-execute | Only CRAB | None |
 | SQL and Mojo checks | The `pinch` extra. Mojo also needs a trusted compiled grammar passed with `--mojo-grammar`. | To install the extra |
 | Jinja template checks | The `templates` extra | To install the extra |
 | Compose checks and image references from Compose files | The `compose` extra | To install the extra |

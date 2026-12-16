@@ -64,10 +64,44 @@ def python_tls(source):
                       start, end, node.end_lineno)
 
 
+# Names added for #143, case-insensitively (ASCII only, so look-alikes such as the Kelvin sign do not match). A bare
+# .dockerfile matches, like .Dockerfile.
+_DOCKERFILE_NAME = re.compile(r"dockerfile(?:[._-].+)?|containerfile(?:\..+)?|.*\.dockerfile",
+                              re.IGNORECASE | re.ASCII | re.DOTALL)
+IGNORE_SUFFIXES = (".dockerignore", ".containerignore")
+# A newly accepted spelling whose last extension names another language, data, document, media, archive, binary or
+# editor/tool format is not a Dockerfile (compare engines.NOT_SHELL_SUFFIXES, #163). Names accepted before #143 keep
+# matching. Template suffixes such as .j2 are not listed, for parity with Dockerfile.j2.
+NOT_DOCKERFILE_SUFFIXES = frozenset({
+    # Native checks and other code
+    ".py", ".pyw", ".pyi", ".html", ".htm", ".sql", ".mojo", ".🔥",
+    ".sh", ".bash", ".ksh", ".bats", ".zsh", ".fish", ".csh", ".tcsh", ".ps1", ".psm1", ".psd1", ".bat", ".cmd",
+    ".go", ".rs", ".rb", ".pl", ".pm", ".php", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".mts", ".cts",
+    ".java", ".kt", ".kts", ".scala", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".cs", ".swift", ".lua",
+    ".r", ".tf", ".hcl", ".bicep",
+    # Data and documents
+    ".json", ".yaml", ".yml", ".toml", ".xml", ".ini", ".cfg", ".conf", ".lock", ".csv", ".tsv", ".md",
+    ".markdown", ".rst", ".txt", ".adoc", ".css", ".scss", ".svg", ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+    ".diff", ".patch", ".map", ".parquet",
+    # Media, archives and binaries
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".bmp", ".webp", ".tif", ".tiff", ".mp3", ".mp4", ".wav", ".mov",
+    ".woff", ".woff2", ".ttf", ".otf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".tar", ".7z", ".rar",
+    ".jar", ".whl", ".so", ".dll", ".exe", ".bin", ".o", ".a", ".class", ".pyc", ".wasm", ".dylib",
+    ".sqlite", ".db", ".log",
+    # Editor and tool files
+    ".vim", ".el", ".bzl", ".rego", ".snippets", ".ipynb",
+})
+
+
 def is_dockerfile(path):
+    """Whether a file name selects the native Dockerfile checks (#143). Name-based only; content is never read."""
     name = path.name
-    return (name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")) and not (
-        name.endswith((".dockerignore", ".Dockerignore")))
+    suffix = name[name.rfind("."):].lower() if "." in name[1:] else ""
+    if suffix in IGNORE_SUFFIXES:
+        return False
+    if name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile"):
+        return True
+    return _DOCKERFILE_NAME.fullmatch(name) is not None and suffix not in NOT_DOCKERFILE_SUFFIXES
 
 
 USER_UNKNOWN = "dockerfile_user_unknown"
