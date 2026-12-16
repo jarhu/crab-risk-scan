@@ -112,7 +112,7 @@ function Policy({ scan }: { scan: Scan }) {
         {policy.include_review === false ? ", review signals excluded" : ""}.
       </p>
       <p className="muted">
-        {policy.actionable ?? 0} actionable, {policy.suppressed ?? 0} suppressed, {policy.disabled_findings ?? 0} disabled by policy.
+        At scan time: {policy.actionable ?? 0} actionable, {policy.suppressed ?? 0} suppressed, {policy.disabled_findings ?? 0} disabled by policy.
       </p>
       {policy.violations.length ? (
         <table className="table compact">

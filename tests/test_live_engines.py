@@ -5,6 +5,7 @@ The CI job installs them with `crab-risk-scan engines install --dest DIR` and se
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +56,23 @@ class LiveEngineTests(unittest.TestCase):
         self.assertIn(("CKV_K8S_21", "kubernetes", "ConfigMap.default.fixture-settings", "configmap.yaml", 1, 7), hits)
         self.assertIn(("CKV_AWS_21", "cloudformation", "AWS::S3::Bucket.FixtureBucket", "bucket.yaml", 3, 7), hits)
         self.assert_checkov_coverage(report, sum(f[1] == "kubernetes" for f in hits))
+        namespace = next(f for f in report["findings"] if f["rule"] == "CKV_K8S_21")
+        self.assertEqual(namespace["help_uri"], "https://github.com/bridgecrewio/checkov/blob/3.2.495/"
+                                                "checkov/kubernetes/checks/resource/k8s/DefaultNamespace.py")
+        self.assertIn("(The default namespace should not be used)", namespace["message"])
+
+    def test_checkov_catalogue_matches_the_installed_engine(self):
+        # Issue #141: the packaged catalogue is exactly what tests/checkov_catalog.py derives from the pin.
+        venv = Path(os.environ["CRAB_ENGINE_DIR"]).parent / "venvs" / "checkov"
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if not python.is_file():
+            self.skipTest("requires the pinned Checkov virtual environment")
+        generator = Path(__file__).with_name("checkov_catalog.py")
+        packaged = Path(__file__).resolve().parents[1] / "crab_risk_scan" / "engines" / "checkov-checks.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([str(python), "-I", str(generator)], capture_output=True, cwd=tmp, timeout=600)
+        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace")[-2000:])
+        self.assertEqual(run.stdout, packaged.read_bytes())
 
     def test_checkov_mixed_ci_reports_corrected_resources(self):
         with tempfile.TemporaryDirectory() as tmp:

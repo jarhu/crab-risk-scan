@@ -365,6 +365,89 @@ class KeepTests(Folder):
             self.assertEqual([e["reason"] for e in result.report["errors"]], ["lockfile_not_reported"] * 2)
         self.assertNotIn("uv.lock", manifest.read_text())
 
+    def dependency_engines(self, trivy_targets, osv_sources, osv_exit=0, osv_names=None):
+        """Fake Trivy and OSV-Scanner that report only the given sources (absolute, as the engines do)."""
+        for db in (self.cache / "trivy/db/trivy.db", *(engines.osv_database_dir(self.cache) / eco / "all.zip"
+                                                       for eco in ("PyPI", "crates.io", "npm"))):
+            db.parent.mkdir(parents=True, exist_ok=True)
+            db.touch()
+        packages = [{"package": {"name": "demo", "version": "1.0", "ecosystem": "PyPI"}}]
+        docs = {
+            "trivy": ("--output", {"SchemaVersion": 2, "ArtifactType": "filesystem", "Results": [
+                {"Target": str(self.target / path), "Class": "lang-pkgs", "Type": "pip"} for path in trivy_targets]},
+                0),
+            "osv-scanner": ("--output-file", {"results": [
+                {"source": {"type": "lockfile", "path": str(self.target / path)}, "packages": packages}
+                for path in osv_sources]}, osv_exit),
+        }
+        paths = {}
+        for tool, (flag, doc, code) in docs.items():
+            body = ("if sys.argv[1] == 'version': print('{}'); sys.exit(0)\n"
+                    f"out = sys.argv[sys.argv.index({flag!r}) + 1]\n"
+                    f"open(out, 'w').write(json.dumps({doc!r}))\nsys.exit({code})\n")
+            if tool == "osv-scanner" and osv_exit == 128:
+                body = "sys.exit(128)\n"
+            paths[tool] = fake_engine(self.base / "bin" / tool, body, version="1.2.3")
+        return pipeline.execute(self.options(engines="trivy,osv-scanner", engine_paths=paths, fail_on="none"))
+
+    @staticmethod
+    def statuses(result):
+        return [(i["producer"], i["status"], i.get("reason")) for i in result.report["imports"]]
+
+    def test_unparsed_lockfiles_of_any_reconciled_name_are_partial(self):
+        broken = f'[[package]\nname = "{CANARY}"\n'  # invalid TOML
+        (self.target / "requirements.txt").write_text("demo==1.0\n")
+        (self.target / "tools/t").mkdir(parents=True)
+        for path in ("tools/t/poetry.lock", "Cargo.lock"):
+            (self.target / path).write_text(broken)
+        live = self.dependency_engines(["requirements.txt"], ["requirements.txt"], osv_exit=1)
+        self.assertIsNone(live.raw_error)
+        manifest = self.raw / "run-manifest.json"
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=manifest, fail_on="none"))
+        for result in (live, replay):
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual(self.statuses(result), [("trivy", "partial", "lockfile_not_reported"),
+                                                     ("osv", "partial", "lockfile_not_reported")])
+        self.assertEqual([(e["producer"], e["path"], e["reason"]) for e in live.report["errors"]], [
+            ("trivy", "Cargo.lock", "lockfile_not_reported"), ("trivy", "tools/t/poetry.lock", "lockfile_not_reported"),
+            ("osv", "Cargo.lock", "lockfile_not_reported"), ("osv", "tools/t/poetry.lock", "lockfile_not_reported")])
+        self.assertNotIn(CANARY, json.dumps(live.report))
+        self.assertNotIn(CANARY, "\n".join(runner.summary_lines(live.report, exit_code=live.exit_code)))
+        self.assertNotIn(CANARY, manifest.read_text())
+        self.assertNotIn("poetry.lock", manifest.read_text())
+
+    def test_only_unparsed_lockfile_fails_osv_and_leaves_trivy_partial(self):
+        (self.target / "poetry.lock").write_text(f'[[package]\nname = "{CANARY}"\n')
+        result = self.dependency_engines([], [], osv_exit=128)
+        self.assertEqual(result.exit_code, 2)
+        self.assertEqual(self.statuses(result), [("trivy", "partial", "lockfile_not_reported"),
+                                                 ("osv", "failed", "lockfile_not_reported")])
+        self.assertEqual([(e["producer"], e.get("path"), e["reason"]) for e in result.report["errors"]],
+                         [("trivy", "poetry.lock", "lockfile_not_reported"), ("osv", "poetry.lock", "lockfile_not_reported")])
+        self.assertNotIn(CANARY, json.dumps(result.report))
+
+    def test_lockfile_reconciliation_negative_controls(self):
+        (self.target / "requirements.txt").write_text("demo==1.0\n")
+        (self.target / "node_modules/pkg").mkdir(parents=True)
+        (self.target / "node_modules/pkg/yarn.lock").write_text(CANARY)
+        with self.subTest("installed package lockfile"):
+            result = self.dependency_engines(["requirements.txt"], ["requirements.txt"])
+            self.assertEqual(result.exit_code, 0)
+            self.assertEqual(self.statuses(result), [("trivy", "complete", None), ("osv", "complete", None)])
+            self.assertEqual(result.report["errors"], [])
+        self.remove_raw()
+        (self.target / "web").mkdir()
+        (self.target / "web/Pipfile.lock").write_text(CANARY)
+        with self.subTest("a name reconciled for one engine only"):
+            only_osv = engines.REPORTED_LOCKFILES["osv-scanner"] - engines.REPORTED_LOCKFILES["trivy"]
+            self.assertIn("Pipfile.lock", only_osv)
+            result = self.dependency_engines(["requirements.txt"], ["requirements.txt"])
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual(self.statuses(result), [("trivy", "complete", None),
+                                                     ("osv", "partial", "lockfile_not_reported")])
+            self.assertEqual([(e["producer"], e["path"]) for e in result.report["errors"]],
+                             [("osv", "web/Pipfile.lock")])
+
     def test_invalid_report_is_kept_and_replays_its_reason(self):
         body = "open(sys.argv[sys.argv.index('-o') + 1], 'w').write('{not json " + CANARY + "')\n"
         result = pipeline.execute(self.options(body))

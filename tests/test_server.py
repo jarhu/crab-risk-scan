@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -674,6 +676,29 @@ class FindingTests(ServerCase):
         result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
         self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([root], []))
 
+    def test_compare_keeps_a_python_fix_unverified_while_the_head_has_unparsed_python(self):
+        # Issue #142: a .py file the scanner could not parse may still hold CRAB-PY-001.
+        python = fingerprint("CRAB-PY-001")
+        base_id = self.upload()["id"]
+        skipped = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+
+        def head(**python_scope):
+            document = fixture()
+            document["findings"] = [f for f in document["findings"] if f["fingerprint"] != python]
+            document["parser_coverage"] = {"sql": skipped, "mojo": skipped, "jinja": skipped}
+            if python_scope:
+                document["parser_coverage"]["python"] = python_scope
+            return document
+
+        partial = self.upload(report=head(status="partial", targets=2, findings=0, reasons=["SyntaxError"]))
+        self.assertIs(partial["coverage_complete"], False)
+        self.assertIs(self.ok("GET", f"/scans/{partial['id']}")["coverage_complete"], False)
+        result = self.ok("GET", f"/scans/{partial['id']}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["unverified"]], result["fixed"]), ([python], []))
+        complete = self.upload(report=head())["id"]
+        result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([python], []))
+
     def test_compare_requires_the_same_target_and_repository(self):
         base_id = self.upload()["id"]
         count = len(fixture()["findings"])
@@ -817,6 +842,69 @@ class FindingTests(ServerCase):
         self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format=pdf").status_code, 422)
         self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format=docx&template=../x.docx").status_code, 422)
 
+    def test_report_downloads_label_the_policy_as_recorded_at_scan_time(self):
+        # #139: the stored gate result sits beside the current counts, labelled. #277: Generated is the scan time.
+        from crab_risk_scan.reports import summary
+
+        scanned_at = "2026-01-02T03:04:05Z"
+        uploaded = fixture()
+        response = self.client.post("/api/v1/projects/demo/scans", json={"report": uploaded},
+                                    headers={"Authorization": f"Bearer {self.admin}", "X-Crab-Scanned-At": scanned_at})
+        self.assertEqual(response.status_code, 201, response.text)
+        scan = response.json()["id"]
+        secret = fingerprint("aws-access-token")
+        self.ok("PUT", f"/projects/demo/exceptions/{secret}", json={"status": "false_positive", "reason": "Test"})
+
+        current = self.call("GET", f"/scans/{scan}/report?format=json").json()
+        self.assertEqual(current["policy"], uploaded["policy"])
+        self.assertEqual(self.ok("GET", f"/scans/{scan}")["policy"], uploaded["policy"])
+        counts = summary.counts(current)
+        self.assertNotEqual(counts["suppressed"], uploaded["policy"]["suppressed"])
+        note = summary.scan_time_note(counts)
+        self.assertIn(f"counts {counts['total']} open and {counts['suppressed']} suppressed.", note)
+
+        def download(fmt, template=None):
+            query = f"format={fmt}" + (f"&template={template}" if template else "")
+            response = self.call("GET", f"/scans/{scan}/report?{query}")
+            self.assertEqual(response.status_code, 200, response.text[:200])
+            return response
+
+        technical = download("markdown").text
+        self.assertIn(f"| Generated | {scanned_at} |", technical)
+        self.assertIn(f"Actionable findings: {uploaded['policy']['actionable']}. "
+                      f"Suppressed: {uploaded['policy']['suppressed']}.", technical)
+        self.assertIn(f">\n> {note}\n", technical)
+        self.assertIn(f"| **Total open** | **{counts['total']}** |", technical)
+        self.assertIn(f"| Suppressed | {counts['suppressed']} |", technical)
+        self.assertIn(summary.SCAN_TIME_LISTS, technical)
+        executive = download("markdown", "executive").text
+        self.assertIn(f"generated {scanned_at}.", executive)
+        self.assertIn(f">\n> {note}\n", executive)
+        self.assertIn(f"| Suppressed by exception | {counts['suppressed']} |", executive)
+        for template in ("technical", "executive"):
+            page = download("html", template).text
+            data = json.loads(re.search(r'id="crab-data">(.*?)</script>', page, re.S).group(1))
+            self.assertEqual(data["policy"]["note"], note)
+            self.assertEqual(data["policy"]["actionable"], uploaded["policy"]["actionable"])
+        self.assertIn(scanned_at, page)
+        self.assertEqual(download("vex").json()["metadata"]["timestamp"], scanned_at)
+        sarif = download("sarif").json()
+        self.assertNotIn("scan time", json.dumps(sarif))
+        try:
+            import docx
+        except ImportError:
+            self.skipTest("python-docx is not installed")
+        for template in ("technical", "executive"):
+            data = download("docx", template).content
+            document = docx.Document(io.BytesIO(data))
+            text = "\n".join([p.text for p in document.paragraphs]
+                             + [cell.text for table in document.tables for row in table.rows for cell in row.cells])
+            self.assertIn(note, text)
+            self.assertIn("Actionable findings at scan time", text)
+            self.assertEqual(document.core_properties.created.isoformat()[:19], scanned_at[:19])
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                self.assertEqual({info.date_time for info in archive.infolist()}, {(2026, 1, 2, 3, 4, 4)})
+
 
 class JobTests(ServerCase):
     settings_overrides = {"git_hosts": (("example.com", None),)}
@@ -890,6 +978,54 @@ class JobTests(ServerCase):
         workers = self.ok("GET", "/workers")
         self.assertEqual([(w["name"], w["active"], w["current_job"]) for w in workers["items"]],
                          [("w1", True, None), ("w2", True, None)])
+
+    def test_job_shows_status_and_error_count_of_its_scan(self):
+        # #140: a job succeeds whenever the worker returns a report, even when engines failed.
+        from crab_risk_scan.server.db import Scan
+        queued = self.job()
+        self.assertEqual((queued["scan_status"], queued["scan_errors"]), (None, None))
+        self.claim()
+        report = fixture()
+        report["errors"] = [{"reason": "database_missing", "producer": "trivy"},
+                            {"reason": "database_missing", "producer": "osv-scanner"}]
+        scan_id = self.ok("POST", f"/jobs/{queued['id']}/complete", self.worker,
+                          json={"report": report, "worker": "w1"})["scan_id"]
+        clean = self.job()
+        self.claim()
+        self.ok("POST", f"/jobs/{clean['id']}/complete", self.worker, json={"report": fixture(), "worker": "w1"})
+        waiting = self.job()
+        fields = lambda item: (item["status"], item["scan_status"], item["scan_errors"], item["error"])
+        expected = {queued["id"]: ("succeeded", "incomplete", 2, None), clean["id"]: ("succeeded", "failed", 0, None),
+                    waiting["id"]: ("queued", None, None, None)}
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), expected[queued["id"]])
+        for route in ("/jobs", "/projects/demo/jobs"):
+            self.assertEqual({item["id"]: fields(item) for item in self.ok("GET", route)["items"]}, expected, route)
+        with self.app.state.sessions() as db:
+            db.execute(update(Scan).where(Scan.id == scan_id).values(coverage=None, stream_id=None))
+            db.commit()
+        # A pending scan has no stored error list yet; its status still says incomplete.
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), ("succeeded", "incomplete", None, None))
+        self.ok("DELETE", f"/scans/{scan_id}", status=204)
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), ("succeeded", None, None, None))
+
+    def test_job_list_loads_scans_in_one_query(self):
+        from sqlalchemy import event
+        for _ in range(3):
+            job = self.job()
+            self.claim()
+            self.ok("POST", f"/jobs/{job['id']}/complete", self.worker, json={"report": fixture(), "worker": "w1"})
+        statements = []
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement.lower())
+        event.listen(self.app.state.engine, "before_cursor_execute", capture)
+        try:
+            for route in ("/jobs", "/projects/demo/jobs"):
+                del statements[:]
+                self.assertEqual([item["scan_errors"] for item in self.ok("GET", route)["items"]], [0, 0, 0])
+                self.assertEqual(sum("from scans" in sql for sql in statements), 1, route)
+                self.assertFalse(any("report_gz" in sql for sql in statements), route)
+        finally:
+            event.remove(self.app.state.engine, "before_cursor_execute", capture)
 
     def test_expiry_and_reassignment_to_same_worker_reject_old_claim(self):
         job = self.job()
@@ -1153,6 +1289,37 @@ class JobTests(ServerCase):
         self.assertEqual((detail["status"], detail["scan_id"]), ("cancelled", None))
         self.assertEqual(self.ok("GET", "/projects/demo/scans")["total"], 0)
 
+    def test_checkout_branch_starts_a_new_history_stream(self):
+        """Migration (#138): job scans stored without a branch and the first one with it form two streams."""
+        from crab_risk_scan.server.db import HistoryStream, Scan
+        scans = []
+        for branch in (None, "main"):
+            job = self.job()
+            self.claim()
+            report = fixture()
+            report["branch"] = branch
+            scans.append(self.ok("POST", f"/jobs/{job['id']}/complete", self.worker,
+                                 json={"report": report, "worker": "w1"})["scan_id"])
+        old, new = scans
+        self.assertEqual([item["id"] for item in self.ok("GET", "/projects/demo/scans?branch=main")["items"]], [new])
+        self.assertEqual(self.ok("GET", "/projects/demo/scans")["total"], 2)
+        findings = self.ok("GET", "/projects/demo/findings")
+        with self.app.state.sessions() as db:
+            streams = dict(db.execute(select(Scan.id, Scan.stream_id).where(Scan.id.in_(scans))).all())
+            self.assertNotEqual(streams[old], streams[new])
+            self.assertEqual(db.scalar(select(HistoryStream.branch).where(HistoryStream.id == streams[new])), "main")
+        # Each finding is listed once per stream until the old stream's scans are deleted.
+        once = len({item["fingerprint"] for item in findings["items"]})
+        self.assertGreater(once, 0)
+        self.assertEqual(findings["total"], 2 * once)
+        self.assertEqual(self.ok("GET", "/projects/demo/remediation")["total"], 2 * once)
+        self.assertEqual(self.ok("GET", "/projects/demo/findings?branch=main")["total"], once)
+        self.ok("DELETE", f"/scans/{old}", status=204)
+        with self.app.state.sessions() as db:
+            self.assertIsNone(db.get(HistoryStream, streams[old]))
+        self.assertEqual(self.ok("GET", "/projects/demo/findings")["total"], once)
+        self.assertEqual(self.ok("GET", "/projects/demo/remediation")["total"], once)
+
     def test_invalid_report_fails_the_job(self):
         job = self.job()
         self.claim()
@@ -1198,7 +1365,25 @@ class ScheduleApiTests(ServerCase):
         self.assertEqual(self.call("DELETE", f"/schedules/{created['id']}").status_code, 404)
 
 
-class EngineOptionTests(ServerCase):
+class LegacySchedules:
+    """Store schedules directly, as an older release would have, and run the scheduler once."""
+
+    def legacy(self, options, source=None):
+        with self.app.state.sessions() as db:
+            schedule = Schedule(project_id=self.created["id"], cron="0 3 * * *", source=source or self.source,
+                                options=options, enabled=True, admin_source=True,
+                                next_run_at=utcnow() - timedelta(minutes=1))
+            db.add(schedule)
+            db.commit()
+            return schedule.id
+
+    def fire(self):
+        with self.app.state.sessions() as db:
+            created = service.enqueue_due(db, self.settings)
+            return [db.get(Job, job_id) for job_id in created]
+
+
+class EngineOptionTests(LegacySchedules, ServerCase):
     def setUp(self):
         super().setUp()
         self.created = self.project()
@@ -1229,20 +1414,6 @@ class EngineOptionTests(ServerCase):
         self.assertEqual(self.call("PATCH", f"/schedules/{created['id']}",
                                    json={"options": {"engines": "nosuch"}}).status_code, 422)
 
-    def legacy(self, options, source=None):
-        with self.app.state.sessions() as db:
-            schedule = Schedule(project_id=self.created["id"], cron="0 3 * * *", source=source or self.source,
-                                options=options, enabled=True, admin_source=True,
-                                next_run_at=utcnow() - timedelta(minutes=1))
-            db.add(schedule)
-            db.commit()
-            return schedule.id
-
-    def fire(self):
-        with self.app.state.sessions() as db:
-            created = service.enqueue_due(db, self.settings)
-            return [db.get(Job, job_id) for job_id in created]
-
     def test_legacy_schedule_with_unknown_engine(self):
         schedule_id = self.legacy({"engines": "nosuch"})
         self.assertEqual(self.call("PATCH", f"/schedules/{schedule_id}",
@@ -1262,6 +1433,187 @@ class EngineOptionTests(ServerCase):
         job, = self.fire()
         self.assertEqual(job.status, "failed")
         self.assertTrue(job.error.startswith("schedule source rejected:"), job.error)
+
+
+class SnapshotLabelOptionTests(LegacySchedules, ServerCase):
+    settings_overrides = {"git_hosts": (("example.com", None),)}
+
+    def setUp(self):
+        super().setUp()
+        self.created = self.project()
+        self.source = {"type": "path", "path": str(self.repos / "demo")}
+        self.git = {"type": "git", "url": "https://example.com/r.git"}
+        self.labels = {"revision": "abc123", "branch": "feature/demo"}
+
+    def jobs(self):
+        return self.ok("GET", "/projects/demo/jobs")["total"]
+
+    def schedules(self):
+        return self.ok("GET", "/projects/demo/schedules")["items"]
+
+    def test_job_labels_are_for_path_sources_only(self):
+        job = self.ok("POST", "/projects/demo/jobs", status=201,
+                      json={"source": self.source, "options": self.labels})
+        self.assertEqual((job["options"]["revision"], job["options"]["branch"]), ("abc123", "feature/demo"))
+        stored = self.jobs()
+        for source in (self.git, {**self.git, "ref": "main"}):
+            for options, names in (({"revision": "abc123"}, ["options.revision"]),
+                                   ({"branch": "feature/demo"}, ["options.branch"]),
+                                   (self.labels, ["options.revision", "options.branch"]),
+                                   ({"branch": "--bad"}, ["options.branch"])):
+                with self.subTest(source=source, options=options):
+                    detail = self.ok("POST", "/projects/demo/jobs", status=422,
+                                     json={"source": source, "options": options})["detail"]
+                    self.assertIn("path sources only", detail)
+                    for name in names:
+                        self.assertIn(name, detail)
+                    self.assertNotIn("abc123", detail)
+                    self.assertNotIn("feature/demo", detail)
+        self.assertEqual(self.jobs(), stored)
+        self.ok("POST", "/projects/demo/jobs", status=201, json={"source": self.git, "options": {"sbom": True}})
+        self.assertEqual(self.ok("POST", "/projects/demo/jobs", status=422,
+                                 json={"source": self.git, "options": {"nosuch": 1}})["detail"],
+                         "options accept engines, sbom, fail_on, branch and revision")
+
+    def test_schedule_labels_are_checked_against_the_effective_source(self):
+        detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
+            "cron": "0 3 * * *", "source": self.git, "options": {"branch": "feature/demo"}})["detail"]
+        self.assertIn("options.branch applies to path sources only", detail)
+        branch = {"branch": "feature/demo"}
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": branch})
+        self.assertEqual(created["options"], branch)
+        path = f"/schedules/{created['id']}"
+
+        detail = self.ok("PATCH", path, status=422, json={"source": self.git})["detail"]
+        self.assertIn("stored options.branch applies to path sources only", detail)
+        self.assertIn("send options without them", detail)
+        schedule, = self.schedules()
+        self.assertEqual((schedule["source"], schedule["options"]), (self.source, branch))
+
+        updated = self.ok("PATCH", path, json={"source": self.git, "options": {"sbom": True}})
+        self.assertEqual((updated["source"], updated["options"]), (self.git, {"sbom": True}))
+        self.assertIn("path sources only",
+                      self.ok("PATCH", path, status=422, json={"options": {"branch": "x"}})["detail"])
+        self.ok("PATCH", path, status=422, json={"source": dict(self.git), "options": {"revision": "abc"}})
+        self.assertEqual(self.schedules()[0]["options"], {"sbom": True})
+        updated = self.ok("PATCH", path, json={"source": self.source, "options": {"branch": "x"}})
+        self.assertEqual((updated["source"], updated["options"]), (self.source, {"branch": "x"}))
+
+    def test_rejected_source_change_leaves_cron_unchanged(self):
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": {"branch": "feature/demo"}})
+        before, = self.schedules()
+        detail = self.ok("PATCH", f"/schedules/{created['id']}", status=422,
+                         json={"cron": "0 4 * * *", "source": self.git})["detail"]
+        self.assertIn("stored options.branch applies to path sources only", detail)
+        after, = self.schedules()
+        self.assertEqual(after["cron"], "0 3 * * *")
+        self.assertIsNotNone(after["next_run_at"])
+        for field in ("cron", "next_run_at", "source", "options"):
+            with self.subTest(field=field):
+                self.assertEqual(after[field], before[field])
+
+    def test_legacy_git_schedule_with_labels_keeps_running(self):
+        stored = {**self.labels, "sbom": True}
+        schedule_id = self.legacy(stored, source=self.git)
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"sbom": True})
+        with self.app.state.sessions() as db:
+            self.assertEqual(db.get(Schedule, schedule_id).options, stored)
+
+        path = f"/schedules/{schedule_id}"
+        self.assertEqual(self.ok("PATCH", path, json={"enabled": False})["options"], stored)
+        self.ok("PATCH", path, json={"cron": "0 4 * * *"})
+        self.ok("PATCH", path, json={"source": dict(self.git)})
+        self.assertIn("stored", self.ok("PATCH", path, status=422, json={
+            "source": {"type": "git", "url": "https://example.com/other.git"}})["detail"])
+        self.ok("PATCH", path, status=422, json={"options": stored})
+        schedule, = self.schedules()
+        self.assertEqual((schedule["source"], schedule["options"], schedule["cron"]),
+                         (self.git, stored, "0 4 * * *"))
+
+    def test_legacy_path_schedule_keeps_its_branch(self):
+        self.legacy(self.labels)
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"branch": "feature/demo"})
+
+    def test_schedules_reject_a_fixed_revision(self):
+        for source, options in ((self.source, {"revision": "abc123"}), (self.source, self.labels),
+                                (self.source, {"revision": "../x", "engines": "none"})):
+            with self.subTest(options=options):
+                detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
+                    "cron": "0 3 * * *", "source": source, "options": options})["detail"]
+                self.assertEqual(detail, service.SCHEDULE_REVISION)
+        detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
+            "cron": "0 3 * * *", "source": self.git, "options": {"revision": "abc123"}})["detail"]
+        self.assertEqual(detail, "options.revision applies to path sources only; a git job takes the revision "
+                                 "from its checkout and the branch from source.ref")
+        self.assertEqual(self.schedules(), [])
+
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": {"branch": "feature/demo"}})
+        self.assertEqual(created["options"], {"branch": "feature/demo"})
+        path = f"/schedules/{created['id']}"
+        self.assertEqual(self.ok("PATCH", path, status=422, json={
+            "options": {"revision": "abc123", "branch": "main"}})["detail"], service.SCHEDULE_REVISION)
+        self.assertEqual(self.schedules()[0]["options"], {"branch": "feature/demo"})
+        self.assertEqual(self.ok("PATCH", path, json={"options": {"branch": "main"}})["options"], {"branch": "main"})
+
+    def test_jobs_keep_accepting_a_revision(self):
+        job = self.ok("POST", "/projects/demo/jobs", status=201,
+                      json={"source": self.source, "options": {"revision": "abc123"}})
+        self.assertEqual(job["options"], {"revision": "abc123"})
+
+    def test_legacy_schedule_revision_is_dropped(self):
+        stored = {"revision": "abc123", "branch": "main", "engines": "none"}
+        schedule_id = self.legacy(stored)
+        path = f"/schedules/{schedule_id}"
+        self.assertEqual(self.schedules()[0]["options"], stored)
+        self.assertEqual(self.ok("PATCH", path, json={"enabled": True})["options"], stored)
+        self.assertEqual(self.ok("PATCH", path, json={"cron": "0 4 * * *"})["options"], stored)
+        self.assertEqual(self.ok("PATCH", path, status=422, json={"options": stored})["detail"],
+                         service.SCHEDULE_REVISION)
+        with self.app.state.sessions() as db:
+            db.get(Schedule, schedule_id).next_run_at = utcnow() - timedelta(minutes=1)
+            db.commit()
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"branch": "main", "engines": "none"})
+        with self.app.state.sessions() as db:
+            self.assertEqual(db.get(Schedule, schedule_id).options, stored)
+        updated = self.ok("PATCH", path, json={"options": {"branch": "main", "engines": "none"}})
+        self.assertEqual(updated["options"], {"branch": "main", "engines": "none"})
+        self.assertEqual(self.schedules()[0]["options"], {"branch": "main", "engines": "none"})
+
+    def test_legacy_schedule_revision_does_not_block_a_source_change(self):
+        stored = {"revision": "abc123", "engines": "none"}
+        schedule_id = self.legacy(stored)
+        updated = self.ok("PATCH", f"/schedules/{schedule_id}", json={"source": self.git})
+        self.assertEqual((updated["source"], updated["options"]), (self.git, stored))
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"engines": "none"})
+
+    def test_legacy_schedule_with_an_invalid_revision_still_runs(self):
+        self.legacy({"revision": "../x", "engines": "none"})
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"engines": "none"})
+
+    def test_failed_schedule_run_does_not_keep_the_revision(self):
+        self.legacy({"revision": "abc123", "engines": "nosuch"})
+        job, = self.fire()
+        self.assertEqual(job.status, "failed")
+        self.assertTrue(job.error.startswith("schedule options rejected:"), job.error)
+        self.assertEqual(job.options, {"engines": "nosuch"})
+        self.legacy({"revision": "abc123"}, source={"type": "path", "path": str(self.base / "elsewhere")})
+        job, = self.fire()
+        self.assertEqual(job.status, "failed")
+        self.assertTrue(job.error.startswith("schedule source rejected:"), job.error)
+        self.assertEqual(job.options, {})
 
 
 class DashboardTests(ServerCase):

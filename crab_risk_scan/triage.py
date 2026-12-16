@@ -17,7 +17,11 @@ INVENTORY_STATUSES = ("complete", "failed", "skipped")
 IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
-def groups(findings, revision):
+def partition(findings):
+    """The correlation units of `findings`: lists of findings, each in input order, ordered by first member.
+
+    Dependency findings join on the canonical package URL, version and location with equal advisory IDs or
+    aliases; source findings join only through SOURCE_EQUIVALENTS on a complete byte extent."""
     parents = list(range(len(findings)))
     by_key = {}
 
@@ -47,8 +51,12 @@ def groups(findings, revision):
     members = defaultdict(list)
     for i, hit in enumerate(findings):
         members[root(i)].append(hit)
+    return list(members.values())
+
+
+def groups(findings, revision):
     output = []
-    for hits in members.values():
+    for hits in partition(findings):
         ids = sorted(h["fingerprint"] for h in hits)
         entry = {"id": fingerprint(["map-v1", revision, ids]), "observations": ids,
                  "revision": revision, "mapping_version": 1,

@@ -418,14 +418,16 @@ class IncompleteAnalysisTests(Case):
     def test_syntax_error_in_scope(self):
         self.write("app/main.py", "import widgetlib\nwidgetlib.safe()\n")
         self.write("app/broken.py", f"def (:\n    '{CANARY}'\n")
-        with_flag, run = self.scan("--advisory-symbols", self.symbols, expected=(2,))
+        with_flag, run = self.scan("--advisory-symbols", self.symbols)
         found = with_flag["findings"][0]["reachability"]
         self.assertEqual((found["status"], found["reasons"], found["files"]), ("unknown", ["analysis_incomplete"], 1))
         self.assertEqual(with_flag["reachability"]["coverage"],
                          {"status": "partial", "files": 1, "excluded": 0, "failed": 1, "reasons": ["syntax_error"]})
-        plain, plain_run = self.scan(expected=(2,))
-        # The exit status comes from the existing built-in error only.
+        plain, plain_run = self.scan()
+        # The built-in check records unparsed Python as partial coverage (#142); the pass adds no error.
         self.assertEqual(with_flag["errors"], plain["errors"])
+        self.assertEqual(plain["errors"], [])
+        self.assertEqual(plain["parser_coverage"]["python"]["reasons"], ["SyntaxError"])
         self.assertEqual(strip(with_flag), plain)
         self.assertEqual(run.stderr, plain_run.stderr)
 
@@ -454,7 +456,13 @@ class IncompleteAnalysisTests(Case):
         report = self.collect()
         self.assertEqual(report["reachability"]["coverage"]["reasons"], ["decode_error", "size_limit"])
         self.assertEqual(report["findings"][0]["reachability"]["reasons"], ["analysis_incomplete"])
-        self.assertEqual({e["path"] for e in report["errors"]}, {"big.py", "latin.py"})
+        # Undeclared latin-1 is partial built-in coverage, not an error (#142).
+        self.assertEqual({e["path"] for e in report["errors"]}, {"big.py"})
+        self.assertEqual(report["parser_coverage"]["python"]["reasons"], ["UnicodeDecodeError", "size_limit"])
+
+    def test_nesting_beyond_the_parser(self):
+        # "Parser stack overflowed" is a MemoryError, a RecursionError on some versions (#142).
+        self.assertEqual(reachability.syntax("x = " + "-" * 100000 + "1\n"), (None, "recursion_limit"))
 
 
 class ScopeTests(Case):
@@ -518,7 +526,7 @@ class SafetyTests(Case):
     def test_no_source_text_on_streams(self):
         self.write("main.py", f"import widgetlib\nwidgetlib.parse('{CANARY}')  # {CANARY}\n")
         self.write("bad.py", f"'{CANARY}' (\n")
-        report, run = self.scan("--advisory-symbols", self.symbols, expected=(2,))
+        report, run = self.scan("--advisory-symbols", self.symbols)
         self.assertEqual(report["findings"][0]["reachability"]["status"], "observed")
         self.assertNotIn(CANARY, run.stdout + run.stderr)
 

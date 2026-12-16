@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from . import __version__, dockerfile_build
+from . import __version__, dockerfile_build, powershell
 from .adapters import ADAPTERS, gitleaks, trivy
 from .jinja import MESSAGES as JINJA_CONTEXTS
 from .image_provenance import classify, merge_evidence
@@ -28,6 +28,7 @@ BUILTIN_CWE.update({"CRAB-COMPOSE-" + rule: [cwe] for rule, cwe in (
     ("010", "CWE-250"), ("011", "CWE-1327"), ("012", "CWE-250"), ("013", "CWE-693"), ("014", "CWE-770"),
     ("015", "CWE-770"))})
 BUILTIN_CWE.update(dockerfile_build.CWE)
+BUILTIN_CWE.update(powershell.CWE)
 # Missing or unsigned-only trust evidence (insufficient verification of authenticity), and evidence that failed
 # verification, names an unallowed signer or a denied builder (improper verification of a signature).
 BUILTIN_CWE.update({"CRAB-IMGTRUST-001": ["CWE-345"], "CRAB-IMGTRUST-002": ["CWE-347"],

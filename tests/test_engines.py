@@ -368,14 +368,34 @@ class ClassificationTests(unittest.TestCase):
 
 class DiscoveryTests(Folder):
     def test_native_and_checkov_discover_each_dockerfile_name(self):
-        for name, expected in (("Dockerfile", True), ("Dockerfile.prod", True), ("build.Dockerfile", True),
-                               ("DockerfileBackup", False), ("Dockerfile.dockerignore", False)):
-            with self.subTest(name=name):
-                path = self.target / name
-                path.touch()
-                self.assertEqual(rules.is_dockerfile(path), expected)
-                self.assertEqual("dockerfile" in engines.checkov_frameworks(engines.inventory(self.target)), expected)
-                path.unlink()
+        # (native, checkov) per name (#143). One file at a time, so case-insensitive filesystems are safe.
+        cases = {(True, True): ("Dockerfile", "Dockerfile.prod", "build.Dockerfile", "dockerfile", "app.dockerfile",
+                                "dockerfile.j2", "Dockerfile.go"),
+                 (True, False): ("DOCKERFILE", "DocKerfile", "Containerfile", "containerfile", "Containerfile.prod",
+                                 "Dockerfile-dev", "Dockerfile_dev", ".Dockerfile", ".dockerfile",
+                                 ".DOCKERFILE"),
+                 (False, False): ("DockerfileBackup", "Dockerfile~", "dockerfiles", "my-dockerfile",
+                                  "app.Dockerfile.prod", "Containerfile-dev", "app.Containerfile",
+                                  "Dockerfile.dockerignore", "dockerfile.Dockerignore", "Containerfile.containerignore",
+                                  "Dockerfile.containerignore", "dockerfile.md", "dockerfile.py", "dockerfile_build.py",
+                                  "dockerfile.yml", "dockerfile.vim", "dockerfile-mode.el")}
+        for (native, checkov), names in cases.items():
+            for name in names:
+                with self.subTest(name=name):
+                    path = self.target / name
+                    path.touch()
+                    try:
+                        self.assertEqual(rules.is_dockerfile(path), native)
+                        frameworks = engines.checkov_frameworks(engines.inventory(self.target))
+                        self.assertEqual("dockerfile" in frameworks, checkov)
+                    finally:
+                        path.unlink()
+
+    def test_checkov_dockerfile_mask_pin(self):
+        lock = json.loads(engines.LOCK_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(lock["engines"]["checkov"]["version"], "3.2.495+crab.1",
+                         "Checkov pin changed: re-read checkov/common/util/dockerfile.py (DOCKERFILE_MASK) and update "
+                         "engines.CHECKOV_DOCKERFILE and the Dockerfile names in docs/coverage.md")
 
     def test_native_final_user_evidence(self):
         unknown, inherited = ["dockerfile_user_unknown"], ["dockerfile_user_inherited"]

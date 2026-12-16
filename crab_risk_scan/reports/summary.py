@@ -94,6 +94,12 @@ SIGNAL_RECOMMENDATIONS = {
     "stale": "Remove stale exceptions. They match no current finding.",
 }
 
+# Server downloads apply the current exceptions to findings but keep the gate result, its exception lists
+# and profile results as the scan recorded them. These CRAB-written labels say so in the rendered documents.
+SCAN_TIME_LISTS = "Recorded at scan time. The current exceptions can differ."
+SCAN_TIME_PROFILES = "Profile results were recorded at scan time and do not reflect later exceptions."
+SCAN_TIME_PREFIX = "Recorded at scan time. "
+
 FIXED_EPOCH = dt.datetime(1980, 1, 1, tzinfo=dt.timezone.utc)
 
 
@@ -213,46 +219,142 @@ def advisory_url(identifier):
 
 def risk_key(indexed):
     index, finding = indexed
+    return (*risk_order(finding), index)
+
+
+def risk_order(finding):
     exploited = finding.get("kev") is True or finding.get("risk_type") == "malicious"
     epss = (finding.get("epss") or {}).get("score") or 0.0
     cvss = (finding.get("cvss") or {}).get("score") or 0.0
-    return (0 if exploited else 1, SEVERITY_RANK.get(finding["severity"], len(SEVERITIES)),
-            -epss, -cvss, index)
+    return (0 if exploited else 1, SEVERITY_RANK.get(finding["severity"], len(SEVERITIES)), -epss, -cvss)
 
 
-def top_risks(report, limit=None):
-    """Open findings ordered by risk: KEV and malicious first, then severity, EPSS and CVSS."""
+def correlated(report):
+    """Fingerprint -> correlation group of the report's `groups`. A fingerprint's first listing wins; a report
+    without groups, or a finding no group lists, leaves that finding on its own."""
+    found = {}
+    for group in report.get("groups") or ():
+        if not isinstance(group, dict):
+            continue
+        for observation in group.get("observations") or ():
+            if isinstance(observation, str):
+                found.setdefault(observation, group)
+    return found
+
+
+def units(report, findings=None):
+    """(group or None, members) for the correlation groups of `findings` (default: every finding), ordered by
+    their first member. Members keep the report order; a finding no group lists forms its own unit."""
+    found = correlated(report)
+    by_key, output = {}, []
+    for finding in report["findings"] if findings is None else findings:
+        group = found.get(finding.get("fingerprint"))
+        key = ("group", id(group)) if group is not None else ("finding", id(finding))
+        if key not in by_key:
+            by_key[key] = (group, [])
+            output.append(by_key[key])
+        by_key[key][1].append(finding)
+    return output
+
+
+def lead(members, *, open_first=True):
+    """The member that represents a correlation group: open members first, then the risk order, then an
+    advisory with a CVE identifier, then the fingerprint. Without `open_first` the choice ignores exceptions,
+    so it changes only with the members and their evidence."""
+    return min(members, key=lambda f: (open_first and not is_open(f), *risk_order(f),
+                                       0 if str(f.get("rule", "")).upper().startswith("CVE-") else 1,
+                                       f.get("fingerprint", "")))
+
+
+def open_units(report):
+    """(group or None, lead, members) of every correlation group with at least one open member."""
+    output = []
+    for group, members in units(report):
+        if any(is_open(f) for f in members):
+            output.append((group, lead(members), members))
+    return output
+
+
+def related(report):
+    """id(finding) -> the other members of its correlation group, in report order."""
+    found = {}
+    for _, members in units(report):
+        if len(members) > 1:
+            for finding in members:
+                found[id(finding)] = [other for other in members if other is not finding]
+    return found
+
+
+def related_label(finding):
+    """CRAB text naming a correlated observation by producer, rule and fingerprint prefix."""
+    return f"{rule_id(finding)} ({finding['fingerprint'][:12]})"
+
+
+def also_rules(finding, others):
+    """The rule identifiers of the other members, without the lead's own and without repeats."""
+    rules = []
+    for other in others:
+        if other["rule"] != finding["rule"] and other["rule"] not in rules:
+            rules.append(other["rule"])
+    return rules
+
+
+def ranked_findings(report, limit=None):
+    """Open findings, one per observation, ordered by risk: KEV and malicious first, then severity, EPSS and CVSS."""
     ranked = [finding for _, finding in sorted(
         ((index, finding) for index, finding in enumerate(report["findings"]) if is_open(finding)),
         key=risk_key)]
     return ranked if limit is None else ranked[:limit]
 
 
+def top_risks(report, limit=None):
+    """The lead of each correlation group with an open member, ordered by risk like ranked_findings."""
+    position = {id(finding): index for index, finding in enumerate(report["findings"])}
+    ranked = [finding for _, finding in sorted(
+        ((position[id(first)], first) for _, first, _ in open_units(report)), key=risk_key)]
+    return ranked if limit is None else ranked[:limit]
+
+
+def group_severity(members):
+    """The severity of a correlation group: that of its most severe open member, as the policy gates count it."""
+    return min((f["severity"] for f in members if is_open(f)),
+               key=lambda level: SEVERITY_RANK.get(level, len(SEVERITIES)))
+
+
 def counts(report):
+    """Open correlation groups by their most severe open member's severity and by their lead's category and
+    kind; `suppressed` counts the groups whose every member is suppressed."""
     severity = dict.fromkeys(SEVERITIES, 0)
     category = dict.fromkeys(CATEGORIES, 0)
     kind = dict.fromkeys(KINDS, 0)
     matrix = {name: dict.fromkeys(SEVERITIES, 0) for name in CATEGORIES}
-    for finding in open_findings(report):
-        severity[finding["severity"]] = severity.get(finding["severity"], 0) + 1
+    opened = open_units(report)
+    for _, finding, members in opened:
+        level = group_severity(members)
+        severity[level] = severity.get(level, 0) + 1
         category[finding["category"]] = category.get(finding["category"], 0) + 1
         kind[finding["kind"]] = kind.get(finding["kind"], 0) + 1
-        matrix.setdefault(finding["category"], dict.fromkeys(SEVERITIES, 0))[finding["severity"]] += 1
+        matrix.setdefault(finding["category"], dict.fromkeys(SEVERITIES, 0))[level] += 1
     total = sum(severity.values())
-    suppressed = len(report["findings"]) - total
+    suppressed = len(units(report)) - len(opened)
     return {"severity": severity, "category": category, "kind": kind, "matrix": matrix,
             "total": total, "suppressed": suppressed}
 
 
 def signals(report):
-    findings = open_findings(report)
+    """Open correlation groups with at least one open member that carries each signal."""
+    groups = [[f for f in members if is_open(f)] for _, _, members in open_units(report)]
+
+    def count(matches):
+        return sum(1 for members in groups if any(matches(f) for f in members))
+
     return {
-        "kev": sum(1 for f in findings if f.get("kev") is True),
-        "malicious": sum(1 for f in findings if f.get("risk_type") == "malicious"),
-        "license": sum(1 for f in findings if f.get("risk_type") == "license"),
-        "secrets": sum(1 for f in findings if f["category"] == "secrets"),
-        "new": sum(1 for f in findings if f.get("new") is True),
-        "fixable": sum(1 for f in findings if f.get("fixed_version")),
+        "kev": count(lambda f: f.get("kev") is True),
+        "malicious": count(lambda f: f.get("risk_type") == "malicious"),
+        "license": count(lambda f: f.get("risk_type") == "license"),
+        "secrets": count(lambda f: f["category"] == "secrets"),
+        "new": count(lambda f: f.get("new") is True),
+        "fixable": count(lambda f: bool(f.get("fixed_version"))),
     }
 
 
@@ -268,7 +370,7 @@ def violation_text(violation, policy):
     count = violation["count"]
     if gate.startswith("max:"):
         level = gate.removeprefix("max:")
-        return f"{count} open {level} findings exceed the limit of {violation.get('limit')}"
+        return f"{count} open {level} finding groups exceed the limit of {violation.get('limit')}"
     if gate.startswith("image_origin:"):
         return f"{count} open image vulnerabilities with {gate.split(':', 1)[1]} origin exceed the configured threshold"
     if gate.startswith("profile:"):
@@ -296,6 +398,13 @@ def policy_summary(report):
         "expired_exceptions": list(policy["expired_exceptions"]),
         "stale_exceptions": list(policy["stale_exceptions"]),
     }
+
+
+def scan_time_note(counts):
+    """CRAB text beside a stored gate result: the summary counts under the current exceptions, integers only."""
+    return (f"Policy result recorded at scan time. Under the current exceptions the summary counts "
+            f"{counts['total']} open and {counts['suppressed']} suppressed. Export the project exceptions "
+            "and run gate on the report to re-evaluate.")
 
 
 def coverage(report):
@@ -606,9 +715,15 @@ def profile_views(report):
     return views
 
 
-def build(report, generated_at=None):
-    """Everything the renderers share, computed once."""
-    return {
+def build(report, generated_at=None, *, scan_time_policy=False):
+    """Everything the renderers share, computed once.
+
+    `scan_time_policy` marks a report whose findings carry later exceptions than its stored policy result,
+    as in server downloads: the policy gains `scan_time` and a `note` with the current summary counts, and
+    the expired and stale exception actions say they were recorded at scan time. Without it the model is
+    unchanged.
+    """
+    model = {
         "meta": metadata(report, generated_at),
         "counts": counts(report),
         "signals": signals(report),
@@ -620,6 +735,8 @@ def build(report, generated_at=None):
         "platforms": platform_rows(report),
         "posture": posture(report),
         "top": top_risks(report),
+        "ranked": ranked_findings(report),
+        "related": related(report),
         "recommendations": recommendations(report),
         "exceptions": exceptions(report),
         "inventory": inventory_summary(report),
@@ -627,3 +744,14 @@ def build(report, generated_at=None):
         "errors": list(report.get("errors") or ()),
         "profiles": profile_views(report),
     }
+    if scan_time_policy:
+        mark_scan_time(model)
+    return model
+
+
+def mark_scan_time(model):
+    """Label what the model keeps from the stored gate result and add the current summary counts beside it."""
+    model["policy"].update(scan_time=True, note=scan_time_note(model["counts"]))
+    for action in model["recommendations"]:
+        if action["topic"] in ("expired", "stale"):
+            action["text"] = SCAN_TIME_PREFIX + action["text"]

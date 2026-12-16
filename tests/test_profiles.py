@@ -252,6 +252,14 @@ class ProfileTests(unittest.TestCase):
                          [{"gate": "profile:synthetic-1.0:insufficient_evidence", "count": 1, "limit": 0}])
         # A later gate without the policy cannot recover what the disabled rule removed.
         self.assertEqual(by_id(reevaluate(gated, today=TODAY))["1.1"]["evidence_gaps"], ["rule_disabled"])
+        # Issue #156: a path scope that removed a finding of a mapped rule blocks the control too.
+        for paths, expected in ((["Dockerfile"], ("insufficient_evidence", ["rule_disabled"])),
+                                (["tests/"], ("findings", []))):
+            scoped = self.save("scoped.json", {"version": 1, "rules": {"scopes": [
+                {"paths": paths, "disabled": ["crab/CRAB-CTR-001"]}]}})
+            with self.subTest(paths=paths):
+                user = by_id(validate(reevaluate(report, policy=scoped, today=TODAY)))["1.1"]
+                self.assertEqual((user["status"], user["evidence_gaps"]), expected)
 
     def test_thresholds_are_independent_of_the_main_policy(self):
         self.files()
@@ -375,6 +383,18 @@ class ProfileTests(unittest.TestCase):
                       "Profile results are not a compliance determination.", lines)
         executive = markdown.render(report, template="executive")
         self.assertNotIn("Policy profiles", executive)
+
+    def test_server_downloads_label_profile_results_as_recorded_at_scan_time(self):
+        from crab_risk_scan.reports import summary
+        self.files()
+        report = self.report()
+        self.assertNotIn("scan time", markdown.render(report))
+        labelled = markdown.render(report, scan_time_policy=True)
+        self.assertIn("## Policy profiles\n\n" + summary.SCAN_TIME_PROFILES + "\n\n### Synthetic profile\n", labelled)
+        data = json.loads(re.search(r'id="crab-data">(.*?)</script>',
+                                    html.render(report, scan_time_policy=True)).group(1))
+        self.assertTrue(data["policy"]["scan_time"])
+        self.assertIn(json.dumps(summary.SCAN_TIME_PROFILES), html.SCRIPT)
 
     def test_default_report_is_unchanged_without_profiles(self):
         self.files()
