@@ -1,7 +1,12 @@
 """Server-side finding history (#40) and ownership filters (#39)."""
+import copy
+import os
 import unittest
 from datetime import timedelta
+from unittest import mock
 from urllib.parse import quote
+
+from crab_risk_scan import evidence
 
 try:
     from sqlalchemy import inspect, select, update
@@ -32,6 +37,22 @@ def report(revision="r1", drop=(), errors=None, branch="main"):
     document["branch"] = branch
     document["findings"] = [f for f in document["findings"] if f["rule"] not in drop]
     document["errors"] = errors or []
+    return document
+
+
+def marker(key_hex):
+    """The `credential_key_id` a scan with this CRAB_CREDENTIAL_KEY reports."""
+    with mock.patch.dict(os.environ, CRAB_CREDENTIAL_KEY=key_hex):
+        return evidence.credential_key_id()
+
+
+def with_credential(document, fingerprint, keyed=True):
+    """Add a second credential from the fixture's producer, keyed or tracking-only."""
+    sibling = copy.deepcopy(next(f for f in fixture()["findings"] if f["rule"] == "aws-access-token"))
+    sibling.update(fingerprint=fingerprint, line=sibling["line"] + 40)
+    if not keyed:
+        sibling.pop("credential_identity")
+    document["findings"].append(sibling)
     return document
 
 
@@ -155,20 +176,110 @@ class LifecycleTests(HistoryCase):
         entry = self.entry(root)
         self.assertEqual((entry["status"], entry["resolved"]["scan_id"]), ("resolved", resolved))
 
+    def test_keyless_head_keeps_keyed_credential_unverified(self):
+        # Issue #195: the same credential reported without an identity must not make the keyed one look fixed.
+        for case, key_id in (("no marker", None), ("marked base", marker("11" * 32))):
+            with self.subTest(case):
+                key = case.replace(" ", "-")
+                self.project(key, case)
+                base = report("r1")
+                if key_id:
+                    base["credential_key_id"] = key_id
+                base_id = self.send(base, at=moment(1), key=key)["id"]
+                head = report("r2")
+                secret = next(f for f in head["findings"] if f["fingerprint"] == SECRET)
+                secret.pop("credential_identity")
+                secret["fingerprint"] = "c" * 64
+                head_id = self.send(head, at=moment(2), key=key)["id"]
+                compared = self.ok("GET", f"/scans/{head_id}/compare?base={base_id}")
+                self.assertIn("c" * 64, [f["fingerprint"] for f in compared["new"]])
+                self.assertEqual(compared["fixed"], [])
+                self.assertIn(SECRET, [f["fingerprint"] for f in compared["unverified"]])
+                self.assertEqual(self.entry(SECRET, key)["status"], "unverified")
+                self.assertEqual(self.entry("c" * 64, key)["status"], "open")
+
+    def test_python_finding_stays_unverified_while_the_head_has_unparsed_python(self):
+        # Issue #142: a .py file the scanner could not parse may still hold CRAB-PY-001; other CRAB rules resolve.
+        python, root = rule_fingerprint("CRAB-PY-001"), rule_fingerprint("CRAB-CTR-001")
+        skipped = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+
+        def head(revision, **python_scope):
+            document = with_dockerfile_build(report(revision, drop={"CRAB-PY-001", "CRAB-CTR-001"}),
+                                             finding=False, ran=False)
+            document["parser_coverage"] = {"sql": skipped, "mojo": skipped, "jinja": skipped}
+            if python_scope:
+                document["parser_coverage"]["python"] = python_scope
+            return document
+
+        self.send(report("r1"), at=moment(1))
+        resolved_root = self.send(head("r2", status="partial", targets=2, findings=0, reasons=["SyntaxError"]),
+                                  at=moment(2))["id"]
+        self.assertEqual(self.entry(python)["status"], "unverified")
+        entry = self.entry(root)
+        self.assertEqual((entry["status"], entry["resolved"]["scan_id"]), ("resolved", resolved_root))
+        resolved = self.send(head("r3"), at=moment(3))["id"]
+        entry = self.entry(python)
+        self.assertEqual((entry["status"], entry["resolved"]["scan_id"]), ("resolved", resolved))
+
     def test_rotated_credentials_are_unverified(self):
-        base = dict(report("r1"), credential_key_id="a" * 64)
+        base = dict(report("r1"), credential_key_id=marker("11" * 32))
         base_id = self.send(base, at=moment(1))["id"]
-        head = dict(report("r2"), credential_key_id="b" * 64)
+        head = dict(report("r2"), credential_key_id=marker("22" * 32))
         next(f for f in head["findings"] if f["fingerprint"] == SECRET)["fingerprint"] = "c" * 64
         head_id = self.send(head, at=moment(2))["id"]
         compared = self.ok("GET", f"/scans/{head_id}/compare?base={base_id}")
+        self.assertEqual(compared["fixed"], [])
+        self.assertIn(SECRET, [f["fingerprint"] for f in compared["unverified"]])
+        self.assertEqual(self.entry(SECRET)["status"], "unverified")
+
+    def test_same_key_keyed_sibling_lets_removed_credential_resolve(self):
+        key_id = marker("11" * 32)
+        base = dict(with_credential(report("r1"), "e" * 64), credential_key_id=key_id)
+        base_id = self.send(base, at=moment(1))["id"]
+        head = dict(with_credential(report("r2", drop={"aws-access-token"}), "e" * 64), credential_key_id=key_id)
+        head_id = self.send(head, at=moment(2))["id"]
+        compared = self.ok("GET", f"/scans/{head_id}/compare?base={base_id}")
+        self.assertIn(SECRET, [f["fingerprint"] for f in compared["fixed"]])
+        self.assertNotIn(SECRET, [f["fingerprint"] for f in compared["unverified"]])
+        self.assertEqual(self.entry(SECRET)["status"], "resolved")
+
+    def test_same_key_unkeyed_sibling_keeps_absence_unverified(self):
+        key_id = marker("11" * 32)
+        base = dict(with_credential(report("r1"), "e" * 64), credential_key_id=key_id)
+        base_id = self.send(base, at=moment(1))["id"]
+        head = dict(with_credential(report("r2", drop={"aws-access-token"}), "f" * 64, keyed=False),
+                    credential_key_id=key_id)
+        head_id = self.send(head, at=moment(2))["id"]
+        compared = self.ok("GET", f"/scans/{head_id}/compare?base={base_id}")
+        self.assertEqual(compared["fixed"], [])
         self.assertIn(SECRET, [f["fingerprint"] for f in compared["unverified"]])
         self.assertEqual(self.entry(SECRET)["status"], "unverified")
 
     def test_stable_credential_resolves(self):
+        # Without any credential from the producer in the head, absence needs no key continuity.
+        for case, key_id in (("no marker", None), ("marked base", marker("11" * 32))):
+            with self.subTest(case):
+                key = case.replace(" ", "-")
+                self.project(key, case)
+                base = report("r1")
+                if key_id:
+                    base["credential_key_id"] = key_id
+                self.send(base, at=moment(1), key=key)
+                self.send(report("r2", drop={"aws-access-token"}), at=moment(2), key=key)
+                self.assertEqual(self.entry(SECRET, key)["status"], "resolved")
+
+    def test_rebuild_of_pre_upgrade_coverage_keeps_credentials_unverified(self):
         self.send(report("r1"), at=moment(1))
         self.send(report("r2", drop={"aws-access-token"}), at=moment(2))
         self.assertEqual(self.entry(SECRET)["status"], "resolved")
+        with self.app.state.sessions() as db:
+            for scan in db.scalars(select(Scan)).all():
+                scan.coverage = {k: v for k, v in scan.coverage.items()
+                                 if k not in {"credential_producers", "credential_key_id"}}
+            db.commit()
+            history.rebuild(db, db.scalar(select(HistoryStream)))
+            db.commit()
+        self.assertEqual(self.entry(SECRET)["status"], "unverified")
 
 
 class ReplayTests(unittest.TestCase):

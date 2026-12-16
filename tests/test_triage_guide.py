@@ -266,12 +266,14 @@ class TriageGuideTests(unittest.TestCase):
         # CRAB's own rules read the demo files only; app.js is covered by the Opengrep import alone.
         self.assertEqual(self.r1["files_scanned"], 2)
 
-    def test_correlation_group_does_not_reduce_gate_count(self):
+    def test_correlation_group_counts_once(self):
         findings, groups, policy = self.r1["findings"], self.r1["groups"], self.r1["policy"]
         self.assertEqual((len(findings), len(groups)), (6, 5))
-        self.assertEqual(policy["actionable"], len(findings))
-        self.assertGreater(policy["actionable"], len(groups))
-        self.assertEqual(policy["violations"], [{"gate": "severity", "count": 6}, {"gate": "kev", "count": 1}])
+        open_groups = [g for g in groups if any(not f["suppressed"] for f in findings
+                                                if f["fingerprint"] in g["observations"])]
+        self.assertEqual(policy["actionable"], len(open_groups))
+        self.assertEqual(policy["actionable"], 5)
+        self.assertEqual(policy["violations"], [{"gate": "severity", "count": 5}, {"gate": "kev", "count": 1}])
         pairs = [sorted(group["observations"]) for group in groups if len(group["observations"]) > 1]
         self.assertEqual(pairs, [sorted([self.fingerprint("crab", "CRAB-PY-001"), self.fingerprint("bandit", "B323")])])
 
@@ -281,12 +283,13 @@ class TriageGuideTests(unittest.TestCase):
                                        "KEV, EPSS 0.42"))
         self.assertEqual(rows[0][5], "Upgrade to 2.0.1")
         self.assertEqual([row[1] for row in rows[1:3]], ["High", "High"])
-        self.assertEqual(len(rows), len(self.r1["findings"]))
+        self.assertEqual(len(rows), len(self.r1["groups"]))
+        self.assertEqual(len(rows), 5)
 
     def test_exceptions_expire_and_go_stale(self):
         gate = json.loads(self.gate_run.stdout)
-        self.assertEqual((gate["passed"], gate["actionable"], gate["suppressed"]), (False, 5, 1))
-        self.assertEqual(gate["violations"], [{"gate": "severity", "count": 5}, {"gate": "kev", "count": 1}])
+        self.assertEqual((gate["passed"], gate["actionable"], gate["suppressed"]), (False, 4, 1))
+        self.assertEqual(gate["violations"], [{"gate": "severity", "count": 4}, {"gate": "kev", "count": 1}])
         self.assertEqual(gate["expired_exceptions"],
                          [{"fingerprint": self.fingerprint("crab", "CRAB-CTR-001"), "expires": "2000-01-01"}])
         current = {f["fingerprint"] for f in self.r1["findings"]}

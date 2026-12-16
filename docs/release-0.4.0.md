@@ -1,6 +1,6 @@
 # v0.4.0 release preparation and acceptance ledger
 
-**Candidate pending qualification and publication.** This refresh of [#252](https://github.com/jarhu/crab-risk-scan/pull/252) includes [main at 8debaf7](https://github.com/jarhu/crab-risk-scan/commit/8debaf7a64623ad5c027c71dc96680d5421798a8). [Compare with the previous source tag, v0.3.2](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...8debaf7a64623ad5c027c71dc96680d5421798a8). Recheck the final candidate SHA before approving a tag.
+**Candidate pending qualification and publication.** This refresh of [#252](https://github.com/jarhu/crab-risk-scan/pull/252) includes [main at 13a1c2f](https://github.com/jarhu/crab-risk-scan/commit/13a1c2f882d8c1198ed9713844f61fca6a233f7c). [Compare with the previous source tag, v0.3.2](https://github.com/jarhu/crab-risk-scan/compare/v0.3.2...13a1c2f882d8c1198ed9713844f61fca6a233f7c). Recheck the final candidate SHA before approving a tag.
 
 ## Release decision and milestones
 
@@ -34,19 +34,28 @@ The [qualification record](https://github.com/jarhu/crab-risk-scan/issues/253) t
 | Area | Included changes | Check before approval |
 | --- | --- | --- |
 | Access and isolation | #111 (PR #263), #125–#127 (PR #256), #197 and #198 (PR #270) | Check login limits, engine isolation and loopback handling in both CI and worker clients. Retest engine trust and version policy. |
-| Comparisons and gates | #195 (PR #282), #110 (PRs #271 and #285), #150 (PRs #281 and #302) | Verify credential key continuity and invalid saved report rejection. An explicit severity cutoff excludes unknown severity and records `unknown_below_threshold`. |
+| Comparisons and gates | #195 (PRs #282 and #320), #110 (PRs #271 and #285), #150 (PRs #281 and #302) | Verify credential key continuity and invalid saved report rejection. An explicit severity cutoff excludes unknown severity and records `unknown_below_threshold`. |
 | Scan coverage | #137, #235, #236 (PR #255), #130, #148, #151 (PR #262), #108 (PR #258) | Check ignored and development dependencies and Dockerfiles with no explicit final USER. An inherited user can remain unknown. |
-| Missing inputs | #131 (PR #275), #134 (PR #274), #152 (PRs #280 and #302), #142 (PR #279) | Check OSV exit 128 with a missing lockfile, Opengrep skip counts, raw replay and Python source encodings. Inspect OSV `unevaluated_manifests` separately because the field alone does not change the exit status. |
-| Server evidence | #138 (PR #276), #139 (PR #277), #140 (PR #278) | Check path revision and branch, archived scan time with current triage, worker cache and job summaries. |
+| Missing inputs | #131 (PRs #275, #307 and #309), #134 (PRs #274 and #307), #152 (PRs #280 and #302), #142 (PRs #279 and #318) | Check [per-engine lockfiles](integrations.md#lockfile-reconciliation), safe paths on OSV exit 128, Opengrep skip counts, raw replay and partial coverage of unparseable Python. Inspect OSV `unevaluated_manifests` separately because the field alone does not change the exit status. |
+| Server evidence | #138 (PRs #276 and #311), #139 (PRs #277 and #312), #140 (PRs #278 and #316), #313 and #314 (PRs #331 and #332) | Check rejected snapshot labels on Git jobs and schedules, path revision and branch, archived scan time with current triage, worker cache and job summaries. |
 | CI adoption | #120 (PRs #273 and #303), #121 (PRs #272 and #304), #122 (PR #305) and #260 | Exercise cold caches and separate protected GitLab caches. Verify [versioned defaults](ci.md#verifying-a-release) against the public tag, files and images after publication. |
 | Test environment | #200 (commit cfa2437) | Retain non-root test coverage. Record skips and required platform checks. |
 | Remote analysis | [Experimental ChatGPT plan support](analysis-providers.md#chatgpt-plan-sign-in-with-chatgpt) | Review consent, network isolation, credential storage, JWT verification and original finding preservation. Keep live usage experimental pending real account checks including scope, model discovery, synthetic inference, renewal, quota denial and sign-out. No automatic metered fallback. |
 
 Defer ordinary UX and feature enhancements to v0.4.1, v0.4.2 or v0.5.0 after triage; do not defer confirmed security or false-negative risks solely because of the old milestone. Freeze unrelated features during qualification.
 
+## 16 December integration review
+
+The refresh integrates main into the candidate at 0f8b423. It includes the data-handling correction from #326 and the changes proposed for backport in #329, #333, #334, #338 and #339. The [release gate](https://github.com/jarhu/crab-risk-scan/issues/253) tracks the new run and exact commit. Earlier rehearsals apply only to their own revisions.
+
+The local Opengrep test reported one scanned target and two skipped targets (minified and oversized) with partial coverage and exit 2. Two demo scans produced identical schema-valid JSON with two findings and exit 1. The clean, malformed and mixed fixtures returned 0, 2 and 2. All eight exports passed the synthetic privacy check. WebUI type checking, 126 tests and the build passed.
+
+The GitHub controls check passed for both environments and the tag rules. Repository administrators can bypass the tag rules. No workflow was awaiting approval at this check. Recheck before tagging and obtain maintainer confirmation of the PyPI publisher and the reviewed SHA.
+
 ## Upgrade notes
 
 - Back up SQLite/PostgreSQL and configuration; rehearse restore/rollback from actual v0.3.2. Verify migration, history/posture/exception behavior; historic and newer findings may occupy different history streams. Use a protected stable CRAB_CREDENTIAL_KEY across comparable scans.
+- Review the [CLI and server migration notes](roadmap.md#cli-migration) for group-based gate counts (#132), path-scoped policy (#156), changes in parser coverage, scan-time reports and checkout labels.
 - Upgrade strict schema-validating consumers and receiving server before scanners emitting new optional fields. Recheck baseline identity, coverage, new-only gates and saved reports. New rules and coverage can alter counts and exit codes.
 - Review network/engine trust settings and operator-controlled provider configuration. Use synthetic data for smoke tests.
 - Versioned CI integrations and WebUI package metadata must match package version. Historical guide transcripts are not evidence of v0.4.0 qualification.

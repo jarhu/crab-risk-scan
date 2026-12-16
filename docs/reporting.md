@@ -12,7 +12,7 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 | sarif | `*.sarif`, `*.sarif.json` | SARIF 2.1.0 with rule metadata, suppressions and provenance | none |
 | markdown | `*.md`, `*.markdown` | GitHub-flavoured report | technical, executive |
 | html | `*.html`, `*.htm` | One self-contained file with filter, sort and search | technical, executive |
-| csv | `*.csv` | One row per finding | none |
+| csv | `*.csv` | One row per finding, with its correlation `group` and `group_primary` | none |
 | docx | `*.docx` | Word document; needs the `docx` extra | technical, executive, custom `.docx` |
 | codequality | `*.codequality.json`, `gl-code-quality-report.json` | GitLab Code Quality JSON | none |
 | vex | `*.vex.json` | CycloneDX 1.6 VEX for dependency and container vulnerabilities | none |
@@ -21,9 +21,9 @@ For a tested walkthrough from an incoming report to a reviewed disposition, with
 
 ## Reproducing report output
 
-With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
+With the same report, template and generation time, CRAB renders the same output. The CLI supplies the current UTC time as `YYYY-MM-DDTHH:MM:SSZ`, the same form as `ci` and the server, for Markdown, HTML, DOCX and VEX. Running `report` twice on the same JSON can therefore change the **Generated** field or timestamp. When a library caller omits the time, DOCX core properties and archive entries use 1980-01-01.
 
-Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. See [server reporting](server.md#triage-and-reports).
+Server downloads use the stored scan time (`scanned_at`, falling back to `created_at`). Downloads apply the project's current triage to finding states and retain the gate result recorded at scan time. Markdown, HTML and DOCX downloads label that result, its expired and stale exception lists, the matching recommendations and, in Markdown and HTML, the policy profile results as recorded at scan time. A note beside the policy result gives the open and suppressed counts under the current exceptions, as in the summary. The JSON download keeps the stored `policy` block and SARIF the run's `properties.policyStatus`, both unchanged. See [server reporting](server.md#triage-and-reports).
 
 Syft generates the SBOM separately. Even with identical inputs, expect these fields to vary between runs or checkouts.
 
@@ -36,11 +36,11 @@ CRAB replaces absolute checkout prefixes in string values and preserves Syft's i
 
 ## Shared content
 
-The standard human-readable reports use the same summary model. Schema-3 correlation groups link observations; they do not deduplicate the policy gates or per-finding exports. See [#132](https://github.com/jarhu/crab-risk-scan/issues/132).
+The standard human-readable reports use the same summary model. Policy gates, summary counts and prioritized tables count each schema-3 correlation group once, from its unsuppressed members ([#132](https://github.com/jarhu/crab-risk-scan/issues/132)). Detail tables, CSV rows, SARIF results and Code Quality entries stay one per observation; CSV rows add the `group` ID (empty when no group lists the finding) and `group_primary`, `true` on the row that represents its group. A group is represented by its lead: an unsuppressed member first, then by prioritization, then an advisory with a CVE ID, then the fingerprint. The prioritized table names the other members' advisories as `(also ...)`, and each detail row lists its correlated observations by producer, rule and fingerprint prefix.
 
 | Element | Rule |
 |---|---|
-| Counts | Open (unsuppressed) findings by severity, category and kind |
+| Counts | Correlation groups with an open (unsuppressed) member, by the severity of their most severe open member (as the policy gates count them) and by their lead's category and kind. Suppressed counts groups without an open member |
 | Policy status | `incomplete` when the report has errors, else `passed` or `failed` |
 | Coverage | One row per engine, imported report or built-in scope, with target and finding counts. Checkov also lists [framework status and observed counts](coverage.md#checkov-framework-coverage) |
 | Prioritization | KEV and malicious findings first, then severity, EPSS score and CVSS score |
@@ -416,7 +416,7 @@ Counts cover unsuppressed findings only. `gate` can recompute counts after excep
 
 | Format | Protection |
 |---|---|
-| All | Reports contain CRAB-curated messages and structured fields only. Producer descriptions, source fragments and secret values are never copied. The only exception is opt-in: `--keep-raw DIR` copies raw engine reports into a private folder that no report links to. |
+| All | Reports contain CRAB-curated messages and structured fields only. Producer descriptions, source fragments and secret values are never copied. Checkov check names come from CRAB's packaged catalogue of the pinned release and are used only on an exact match; report-supplied names, descriptions and guideline text are never copied into messages (a valid `guideline` URL is kept as `help_uri`). The only exception is opt-in: `--keep-raw DIR` copies raw engine reports into a private folder that no report links to. |
 | Markdown | Untrusted values are on one line, Markdown punctuation is backslash-escaped (pipes, backticks, brackets, `@`), and `&`, `<`, `>` and `"` become entities. A crafted path cannot break a table, open a code span, inject HTML or mention a user. Link targets, including SARIF `help.markdown`, are percent-encoded except for URL delimiters, so a crafted `help_uri` cannot close the link, add an image or split a table cell. |
 | HTML | Data is JSON in a non-executable `<script type="application/json">` block with `<`, `>` and `&` written as `\u003c`, `\u003e` and `\u0026`. The page is built with DOM APIs and `textContent`; it never assigns data to `innerHTML`. Links are created only for `http` and `https` URLs. |
 | HTML | A Content-Security-Policy meta tag sets `default-src 'none'` and allows the inline script and stylesheet only by SHA-256 hash. Images, forms, frames and network requests are blocked. |
@@ -443,11 +443,13 @@ A checkout can ship a link such as `crab-results -> ~/.ssh`. CRAB therefore trea
 
 Code Quality contains open findings with a checkout path. Severity: critical `blocker`, high `critical`, medium and unknown `major`, low `minor`, info `info`. The fingerprint is the CRAB fingerprint, and the line is 1 when unknown.
 
-VEX contains sca and container findings with a package. License findings are policy results and are excluded. Each vulnerability affects its component by purl, and its `bom-ref` is `crab-<fingerprint>`. The serial number is a UUIDv5 over the target, revision and the finding states.
+VEX contains sca and container findings with a package. License findings are policy results and are excluded. Each correlation group of those findings becomes one vulnerability. Its lead is chosen as in the other reports but without regard to exceptions: the `id` is the lead's advisory, the other members' advisories and every alias become `references`, and the `bom-ref` is `crab-<lead fingerprint>`, so it changes when the group's membership changes. Properties record the lead's `crab:fingerprint`, `crab:severity` and `crab:category`, the sorted member fingerprints in `crab:observations` (comma-separated), the group ID in `crab:group`, and `crab:kev`, `crab:epss` (the highest score) and `crab:image_digest` when any member has them. Ratings and CWE numbers are merged without repeats, lead first. The recommendation names the fixed version only when the members record one; different fixed versions get a CRAB note naming them. Each vulnerability affects its components by purl. Package URLs that differ only in qualifiers other than `arch`, `type` and `classifier` (for example `?source=`) share one component, which uses the spelling with the fewest qualifiers, then the shortest, then the first in sort order. The serial number is a UUIDv5 over the target, revision and the state of every finding.
+
+A group's `analysis` is the members' analysis when every member has the same one, so an exception on some members only leaves it `in_triage`.
 
 | Exception | `analysis` |
 |---|---|
-| None, or an expired exception | `state: in_triage` |
+| None, an expired exception, or members whose analyses differ | `state: in_triage` |
 | accepted | `state: exploitable`, `response: [will_not_fix]` |
 | false_positive | `state: false_positive` |
 | not_affected | `state: not_affected` with the exception's justification |
@@ -468,6 +470,8 @@ Credential findings (category `secrets`, Bandit B105, B106 and B107, and `crab/C
 | `unidentified` | Number of credential findings without an identity |
 
 The field holds no key material or source text. `scan` prints the same statement as a warning on stderr, and the `ci` console summary adds a `Credential identity:` line. Reports without the field had either no credential findings without an identity or were produced by an older CRAB.
+
+When a valid key gave at least one credential finding an identity, the report also carries top-level `credential_key_id`: 64 hexadecimal characters, an HMAC-SHA256 of a fixed constant under the key. It reveals neither the key nor source text and is equal for reports scanned with the same key. `--new-since`, server compare and finding history use it to decide whether a missing credential was fixed. Image secret findings are not keyed and do not affect this decision. Reports from an older CRAB omit it.
 
 ## Consumer notes
 

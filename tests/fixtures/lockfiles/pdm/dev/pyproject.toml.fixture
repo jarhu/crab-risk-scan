@@ -1,0 +1,8 @@
+[project]
+name = "crab-fixture"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = []
+
+[tool.pdm.dev-dependencies]
+dev = ["idna==3.10"]

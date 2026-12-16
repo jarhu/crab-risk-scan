@@ -139,8 +139,8 @@ export interface Comparison {
   unverified?: FixedFinding[];
 }
 
-/** A built-in scope: a parser family (sql, mojo, jinja) from `parser_coverage`, or a container scope
- * (dockerfile, compose, image-config) from `container_coverage`. */
+/** A built-in scope: a parser family (sql, mojo, jinja, and python when partial) from `parser_coverage`, or a
+ * container scope (dockerfile, compose, image-config) from `container_coverage`. */
 export interface BuiltinScope {
   status: string;
   targets: number;
@@ -480,6 +480,10 @@ export interface Job {
   started_at: string | null;
   finished_at: string | null;
   scan_id: number | string | null;
+  /** Status of the stored scan; a succeeded job can hold an incomplete scan. Null without a scan, absent on older servers. */
+  scan_status?: ScanSummary["status"] | null;
+  /** Engine and import errors of the stored scan; null without a scan or while the server has not processed it. */
+  scan_errors?: number | null;
   error: string | null;
   schedule_id?: number | string | null;
 }

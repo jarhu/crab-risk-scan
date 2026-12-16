@@ -175,16 +175,19 @@ def write_policy(w, model, level):
     policy = model["policy"]
     w.heading("Policy", level)
     w.paragraph(policy_headline(policy["status"]), bold=True)
+    if policy.get("note"):
+        w.paragraph(policy["note"])
+    when = " at scan time" if policy.get("scan_time") else ""
     w.fields([
         ("Source", "policy file" if policy["source"] == "policy-file" else "default policy"),
         ("Severity threshold", policy["minimum_severity"]),
         ("New findings only", "yes" if policy["new_only"] else "no"),
         ("Review signals included", "yes" if policy["include_review"] else "no"),
-        ("Actionable findings", str(policy["actionable"])),
-        ("Suppressed findings", str(policy["suppressed"])),
-        ("Disabled by policy rules", str(policy["disabled_findings"])),
-        ("Expired exceptions", str(len(policy["expired_exceptions"]))),
-        ("Stale exceptions", str(len(policy["stale_exceptions"]))),
+        ("Actionable findings" + when, str(policy["actionable"])),
+        ("Suppressed findings" + when, str(policy["suppressed"])),
+        ("Disabled by policy rules" + when, str(policy["disabled_findings"])),
+        ("Expired exceptions" + when, str(len(policy["expired_exceptions"]))),
+        ("Stale exceptions" + when, str(len(policy["stale_exceptions"]))),
     ])
     if policy["violations"]:
         w.paragraph("Violations:", bold=True)
@@ -211,7 +214,7 @@ def write_top(w, model, limit):
              for n, f in enumerate(top, 1)])
 
 
-def finding_pairs(finding):
+def finding_pairs(finding, related=()):
     pairs = [("Rule", summary.rule_id(finding)),
              ("Category", summary.CATEGORY_LABELS[finding["category"]]),
              ("Kind", summary.KIND_LABELS[finding["kind"]]),
@@ -238,12 +241,14 @@ def finding_pairs(finding):
         pairs.append(("New since base", "yes"))
     if finding.get("help_uri"):
         pairs.append(("Reference", finding["help_uri"]))
+    if related:
+        pairs.append(("Correlated with", ", ".join(map(summary.related_label, related))))
     pairs.append(("Fingerprint", finding["fingerprint"]))
     return pairs
 
 
 def write_details(w, report, model):
-    ranked = model["top"] + [f for f in report["findings"] if f.get("suppressed")]
+    ranked = model["ranked"] + [f for f in report["findings"] if f.get("suppressed")]
     detailed = ranked[:DETAIL_LIMIT]
     if not detailed:
         w.paragraph("No findings.")
@@ -255,7 +260,7 @@ def write_details(w, report, model):
         w.heading(f"{summary.SEVERITY_LABELS[level]} ({len(group)})", 2)
         for finding in group:
             w.heading(summary.title(finding), 3)
-            w.fields(finding_pairs(finding))
+            w.fields(finding_pairs(finding, model["related"].get(id(finding), ())))
     rest = ranked[DETAIL_LIMIT:]
     if rest:
         w.heading("Additional findings", 2)
@@ -277,6 +282,8 @@ def write_exceptions(w, model):
     else:
         w.paragraph("No exceptions apply to this report.")
     policy = model["policy"]
+    if policy.get("scan_time") and (policy["expired_exceptions"] or policy["stale_exceptions"]):
+        w.paragraph(summary.SCAN_TIME_LISTS)
     if policy["expired_exceptions"]:
         w.paragraph("Expired exceptions no longer suppress their findings:", bold=True)
         for entry in policy["expired_exceptions"]:
@@ -373,6 +380,8 @@ def technical_body(w, report, model):
     w.heading("Executive summary", 1)
     write_posture(w, model)
     w.paragraph(policy_headline(model["policy"]["status"]), bold=True)
+    if model["policy"].get("note"):
+        w.paragraph(model["policy"]["note"])
     w.table(["Metric", "Value"], key_metrics(model))
     w.heading("Top risks", 2)
     write_top(w, model, SUMMARY_TOP)
@@ -578,9 +587,9 @@ def deterministic_zip(data, generated_at):
     return output.getvalue()
 
 
-def render(report, *, template="technical", generated_at=None):
+def render(report, *, template="technical", generated_at=None, scan_time_policy=False):
     docx, qn, pt, run_type = load_docx()
-    model = summary.build(report, generated_at)
+    model = summary.build(report, generated_at, scan_time_policy=scan_time_policy)
     custom = template not in (None, "technical", "executive")
     if custom:
         document = open_template(docx, template)

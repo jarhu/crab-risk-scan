@@ -721,9 +721,23 @@ def check_labels(options, *, source_type, stored=False):
                             "from its checkout and the branch from source.ref")
 
 
-def validate_options(options, *, source_type, lenient=False):
-    """Validate job or schedule options for a source of `source_type`. With `lenient`, used when
-    re-checking a stored schedule, labels the source does not take are dropped instead of rejected."""
+SCHEDULE_REVISION = "schedules do not accept options.revision; a fixed revision goes stale on the next commit"
+
+
+def without_revision(options):
+    """Schedule options as a run uses them. A fixed revision would go stale on the first new commit
+    and override the revision a path job reads from its checkout, so every run leaves it out.
+    Values other than a dict are returned unchanged for validate_options to reject."""
+    if isinstance(options, dict):
+        return {key: value for key, value in options.items() if key != "revision"}
+    return options
+
+
+def validate_options(options, *, source_type, schedule=False, lenient=False):
+    """Validate job or schedule options for a source of `source_type`. With `schedule`, used when
+    creating or updating a schedule, options.revision is rejected for every source. With `lenient`,
+    used when re-checking a stored schedule, labels the source does not take are dropped instead of
+    rejected."""
     options = options or {}
     if not isinstance(options, dict) or set(options) - {"engines", "sbom", "fail_on", "branch", "revision"}:
         raise ApiError(422, "options accept engines, sbom, fail_on, branch and revision")
@@ -732,6 +746,8 @@ def validate_options(options, *, source_type, lenient=False):
         options = {key: value for key, value in options.items() if key not in forbidden}
     else:
         check_labels(options, source_type=source_type)
+        if schedule and "revision" in options:
+            raise ApiError(422, SCHEDULE_REVISION)
     result = {}
     for field in ("branch", "revision"):
         if field in options:
@@ -795,14 +811,39 @@ def new_job(project_id, source, options, settings, schedule_id=None):
                created_at=utcnow(), schedule_id=schedule_id)
 
 
-def job_item(job, key, *, log=False):
+def job_scans(db, jobs):
+    """scan_id -> (status, error count) of the scans stored by jobs; the count is None while a scan is pending.
+
+    A job succeeds whenever the worker returns a report, so these show when its scan lost engines (#140).
+    """
+    ids = sorted({job.scan_id for job in jobs if job.scan_id is not None})
+    scans = {}
+    for batch in chunks(ids):
+        for scan_id, status, coverage in db.execute(select(Scan.id, Scan.status, Scan.coverage)
+                                                    .where(Scan.id.in_(batch))):
+            scans[scan_id] = (status, len(coverage.get("errors") or []) if coverage is not None else None)
+    return scans
+
+
+def job_items(db, rows):
+    """Job objects for (job, project key) pairs, loading their scans in one batch."""
+    rows = list(rows)
+    scans = job_scans(db, [job for job, _ in rows])
+    return [job_item(db, job, key, scans=scans) for job, key in rows]
+
+
+def job_item(db, job, key, *, log=False, scans=None):
     source = job.source
     if source["type"] in ("admin_path", "path"):
         source = {"type": "path", "path": source["path"]}
+    if scans is None:
+        scans = job_scans(db, [job])
+    scan_status, scan_errors = scans.get(job.scan_id, (None, None))
     item = {"id": job.id, "project": key, "status": job.status, "source": source, "options": job.options,
             "worker": job.worker, "attempts": job.attempts, "created_at": iso(job.created_at),
             "started_at": iso(job.started_at), "finished_at": iso(job.finished_at), "scan_id": job.scan_id,
-            "error": job.error, "schedule_id": job.schedule_id}
+            "scan_status": scan_status, "scan_errors": scan_errors, "error": job.error,
+            "schedule_id": job.schedule_id}
     if log:
         item["log"] = job.log
     return item
@@ -971,6 +1012,8 @@ def enqueue_due(db, settings, now=None):
         if won != 1:
             db.rollback()
             continue
+        # A revision stored before schedules rejected it is left out of every run, even a failed one.
+        options = without_revision(options)
         job = new_job(project_id, source, options, settings, schedule_id=schedule_id)
         try:
             scan_path = db.scalar(select(Project.scan_path).where(Project.id == project_id))

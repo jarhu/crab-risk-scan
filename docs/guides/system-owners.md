@@ -335,7 +335,7 @@ crab-demo-inventory 1.0.0
 crab-demo-leaf 1.0.0
 ```
 
-Dashboards count each project's *posture scan*, not simply its newest scan. A job scan records no branch, so it counts for the default branch, and it replaces the posture scan only if it evaluated every producer that the posture scan evaluated. When the databases were missing, the incomplete scan became `latest_scan`, while the dashboard kept the earlier complete scan and explained why: `{"reasons":["missing_producers"],"missing_producers":["osv","trivy"]}`. See [dashboards](../api.md#dashboards).
+Dashboards count each project's *posture scan*, not simply its newest scan. The demo directory has no `.git`, so its job scan records no branch and counts for the default branch; a job scan of a Git checkout records the checkout's branch ([workers](../server.md#workers)). The job scan replaces the posture scan only if it evaluated every producer that the posture scan evaluated. When the databases were missing, the incomplete scan became `latest_scan`, while the dashboard kept the earlier complete scan and explained why: `{"reasons":["missing_producers"],"missing_producers":["osv","trivy"]}`. See [dashboards](../api.md#dashboards).
 
 The HTML report is a standalone file; the scan page in the WebUI offers the other formats. Sign out when you are done:
 
@@ -366,7 +366,7 @@ Repeat [step 6](#6-prepare-the-vulnerability-databases) as often as your policy 
 
 ### Keep the credential key
 
-Exceptions for credential findings (every `secrets` finding, Bandit B105, B106 and B107, and `crab/CRAB-BUILD-002`) apply only when the flagged lines were readable and the scan had a valid `CRAB_CREDENTIAL_KEY` ([credential identity](../integrations.md#credential-identity)). In the verified run, a Bandit B105 finding from a worker scan carried `"credential_identity": "hmac-sha256-v1"` and `"exception_eligible": true`. All workers of a deployment share the key from `.env` and apply it to every project they scan, so projects that need separate keys need separate deployments. CI runners that upload to the same projects need the same key, or their fingerprints differ from the workers' ([workers](../server.md#workers)). Keep a copy in your secret store. A changed or lost key changes every credential fingerprint: credential exceptions stop matching and need a new review, and earlier occurrences stay unverified when the same producer reports credentials under the new key ([#195](https://github.com/jarhu/crab-risk-scan/issues/195)).
+Exceptions for credential findings (every `secrets` finding, Bandit B105, B106 and B107, and `crab/CRAB-BUILD-002`) apply only when the flagged lines were readable and the scan had a valid `CRAB_CREDENTIAL_KEY` ([credential identity](../integrations.md#credential-identity)). In the verified run, a Bandit B105 finding from a worker scan carried `"credential_identity": "hmac-sha256-v1"` and `"exception_eligible": true`. All workers of a deployment share the key from `.env` and apply it to every project they scan, so projects that need separate keys need separate deployments. CI runners that upload to the same projects need the same key, or their fingerprints differ from the workers' ([workers](../server.md#workers)). Keep a copy in your secret store. A changed or lost key changes every credential fingerprint: credential exceptions stop matching and need a new review, and earlier occurrences stay unverified when the same producer reports credentials under the new key.
 
 ### Put a TLS reverse proxy in front
 
