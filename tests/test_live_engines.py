@@ -165,6 +165,20 @@ class LiveEngineTests(unittest.TestCase):
         self.assertEqual(hits, url | path)
         self.assertEqual(len(report["findings"]), len(hits))
 
+    def test_python_parser_configuration_rules(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "python_parsers", "opengrep", 1)
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        # Each lxml parser factory with resolve_entities=True through module, alias, name and fully
+        # qualified imports, across lines and through a module constant. False, "internal", an
+        # omitted argument, a parameter and the standard-library parser stay clean.
+        xml = {("crab-python-xml-entities", "xml_entities.py", line) for line in (*range(12, 22), 25)}
+        # unsafe_load, unsafe_load_all and load_all with an unsafe loader from yaml, yaml.loader or
+        # yaml.cyaml, positionally or as Loader=. Safe and full loaders, a parameter loader and
+        # yaml.load (Bandit B506) stay clean.
+        loads = {("crab-python-yaml-unsafe-load", "yaml_load.py", line) for line in range(8, 18)}
+        self.assertEqual(hits, xml | loads)
+        self.assertEqual(len(report["findings"]), len(hits))
+
     def test_pinned_powershell_module_scans_a_clean_script(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
