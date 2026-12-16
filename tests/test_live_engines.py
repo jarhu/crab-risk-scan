@@ -192,6 +192,35 @@ class LiveEngineTests(unittest.TestCase):
         self.assertEqual({(f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
                          {("review", "medium", ("CWE-760",))})
 
+    def test_cookie_flag_rules(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "cookie_flags", "opengrep", 1)
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        # set_cookie with secure=False or httponly=False, one or both flags, across lines, through a module
+        # constant and on a Django response. Session settings as module and class attributes, annotated and
+        # through a resolved `not DEBUG`. Express options with false, quoted keys, spreads, a module constant
+        # and TypeScript `as const`. True, omitted, parameter and numeric flags, delete_cookie,
+        # set_signed_cookie, **options, other cookie settings, request-derived values, two-argument calls,
+        # a lowercase httponly key, clearCookie, Cookies.set, options in a variable and expressions that only
+        # contain False (conditionals, .get defaults, `or False`, `not False`, `!false`, `?? false`) stay clean.
+        secure, httponly = "crab-python-cookie-secure", "crab-python-cookie-httponly"
+        js_secure, js_httponly = "crab-js-cookie-secure", "crab-js-cookie-httponly"
+        expected = {
+            *((secure, "views.py", line) for line in (9, 11, 15, 18, 19)),
+            *((httponly, "views.py", line) for line in (10, 11, 16)),
+            *((secure, "settings.py", line) for line in (4, 7, 11)),
+            *((httponly, "settings.py", line) for line in (5, 12)),
+            *((js_secure, "server.js", line) for line in (7, 11, 14, 15)),
+            *((js_httponly, "server.js", line) for line in (8, 12)),
+            *((js_secure, "server.ts", line) for line in (4, 5)),
+            (js_httponly, "server.ts", 4),
+        }
+        self.assertEqual(hits, expected)
+        self.assertEqual(len(report["findings"]), len(hits))
+        self.assertEqual({(f["rule"], f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
+                         {(secure, "review", "medium", ("CWE-614",)), (js_secure, "review", "medium", ("CWE-614",)),
+                          (httponly, "review", "medium", ("CWE-1004",)),
+                          (js_httponly, "review", "medium", ("CWE-1004",))})
+
     def test_pinned_powershell_module_scans_a_clean_script(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

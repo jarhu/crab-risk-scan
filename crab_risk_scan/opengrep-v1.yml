@@ -243,6 +243,43 @@ rules:
       category: security
       cwe:
         - "CWE-760: Use of a One-Way Hash with a Predictable Salt"
+  # Secure or HttpOnly turned off on a response cookie or in Django/Flask-style session settings.
+  # The whole value must be False, written literally or through a constant Opengrep resolves.
+  # A missing flag, a conditional expression or another expression that contains False is not reported.
+  - id: crab-python-cookie-secure
+    languages: [python]
+    severity: WARNING
+    message: This cookie can be sent over unencrypted HTTP. Set secure=True and SESSION_COOKIE_SECURE = True outside local development.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: $RESPONSE.set_cookie(..., secure=$FLAG, ...)
+              - pattern: $RESPONSE.set_cookie(..., secure=False, ...)
+          - patterns:
+              - pattern: SESSION_COOKIE_SECURE = $FLAG
+              - pattern: SESSION_COOKIE_SECURE = False
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"
+  - id: crab-python-cookie-httponly
+    languages: [python]
+    severity: WARNING
+    message: Scripts in the page can read this cookie. Set httponly=True and SESSION_COOKIE_HTTPONLY = True unless client code must read it.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: $RESPONSE.set_cookie(..., httponly=$FLAG, ...)
+              - pattern: $RESPONSE.set_cookie(..., httponly=False, ...)
+          - patterns:
+              - pattern: SESSION_COOKIE_HTTPONLY = $FLAG
+              - pattern: SESSION_COOKIE_HTTPONLY = False
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"
   - id: crab-browser-html-flow
     languages: [javascript, typescript]
     severity: ERROR
@@ -368,3 +405,30 @@ rules:
       - focus-metavariable: $VALUE
     metadata:
       cwe: [CWE-79]
+  # Express res.cookie(name, value, options) with an inline options object whose secure or
+  # httpOnly value is false, written literally or through a constant Opengrep resolves.
+  # Options held in a variable and other cookie APIs are not modeled.
+  - id: crab-js-cookie-secure
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: This cookie can be sent over unencrypted HTTP. Set the secure option to true outside local development.
+    patterns:
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., secure: $FLAG, ...})'
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., secure: false, ...})'
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"
+  - id: crab-js-cookie-httponly
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Scripts in the page can read this cookie. Set the httpOnly option to true unless client code must read it.
+    patterns:
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., httpOnly: $FLAG, ...})'
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., httpOnly: false, ...})'
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"
