@@ -1,0 +1,6 @@
+{
+  "engine": "opengrep",
+  "findings": [
+    {"rule": "crab-python-yaml-unsafe-load", "kind": "review", "path": "documents.py", "line": 5}
+  ]
+}

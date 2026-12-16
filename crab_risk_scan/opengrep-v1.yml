@@ -171,6 +171,51 @@ rules:
       category: security
       cwe:
         - "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"
+  # lxml parsers configured to resolve external entities. A configuration review, not proof
+  # that untrusted XML reaches the parser. Older lxml defaults stay with dependency scanning.
+  - id: crab-python-xml-entities
+    languages: [python]
+    severity: WARNING
+    message: This lxml parser resolves external entities. Pass resolve_entities=False unless every input is trusted.
+    pattern-either:
+      - pattern: lxml.etree.XMLParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.ETCompatXMLParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.XMLPullParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.iterparse(..., resolve_entities=True, ...)
+      - pattern: lxml.objectify.makeparser(..., resolve_entities=True, ...)
+    metadata:
+      category: security
+      cwe:
+        - "CWE-611: Improper Restriction of XML External Entity Reference"
+  # PyYAML calls that can construct arbitrary Python objects. yaml.load stays with Bandit B506.
+  # Matching is by the name yaml, so another module imported as yaml (ruamel.yaml) also matches.
+  # Custom loader subclasses and loaders held in variables are not modeled.
+  - id: crab-python-yaml-unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: This YAML loader can construct arbitrary Python objects. Use yaml.safe_load or yaml.safe_load_all unless every input is trusted.
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)
+      - patterns:
+          - pattern-either:
+              - pattern: yaml.load_all($STREAM, $LOADER, ...)
+              - pattern: yaml.load_all(..., Loader=$LOADER, ...)
+          - metavariable-pattern:
+              metavariable: $LOADER
+              pattern-either:
+                - pattern: yaml.Loader
+                - pattern: yaml.UnsafeLoader
+                - pattern: yaml.CLoader
+                - pattern: yaml.CUnsafeLoader
+                - pattern: yaml.loader.Loader
+                - pattern: yaml.loader.UnsafeLoader
+                - pattern: yaml.cyaml.CLoader
+                - pattern: yaml.cyaml.CUnsafeLoader
+    metadata:
+      category: security
+      cwe:
+        - "CWE-502: Deserialization of Untrusted Data"
   # Secure or HttpOnly turned off on a response cookie or in Django/Flask-style session settings.
   # The whole value must be False, written literally or through a constant Opengrep resolves.
   # A missing flag, a conditional expression or another expression that contains False is not reported.
