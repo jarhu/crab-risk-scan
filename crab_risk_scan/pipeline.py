@@ -19,7 +19,7 @@ from .compose import (DEFAULT_ADMIN_PORTS, ComposeSettings, inspect_compose, is_
 from .evidence import INVALID, LEVELS, flow_path, network_path, token
 from .image_config import ImageArchiveError, iter_platforms, prepare_image
 from . import dockerfile_build as build_checks
-from . import image_comparison, image_lifecycle, image_reference_policy, image_secrets, image_trust
+from . import image_comparison, image_lifecycle, image_reference_policy, image_secrets, image_trust, powershell
 from .image_provenance import DIGEST as IMAGE_DIGEST, base_evidence
 from .image_targets import Inventory, parse_platform
 from .jinja import inspect_jinja
@@ -45,7 +45,9 @@ FAMILIES = {suffix: family for family, (_, suffixes) in PARSERS.items() for suff
 PARSER_ERRORS = {(ImportError, "Mojo grammar required"): "mojo_grammar_required",
                  (ValueError, "Mojo syntax unsupported"): "mojo_syntax_unsupported",
                  (ValueError, "invalid template input"): "invalid_template_input",
-                 (ValueError, "unsupported template syntax"): "unsupported_template_syntax"}
+                 (ValueError, "unsupported template syntax"): "unsupported_template_syntax",
+                 (ValueError, "PowerShell encoding unsupported"): "powershell_encoding_unsupported",
+                 (ValueError, "PowerShell nesting limit"): "powershell_nesting_limit"}
 OPTIONAL_MODULES = frozenset(m for modules, _ in PARSERS.values() for m in modules)
 # The `compose` extra; without it Compose files are skipped like a missing parser family.
 COMPOSE_PARSER = ("yaml",)
@@ -188,7 +190,12 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
     A missing optional parser skips its files and is recorded in `parser_coverage` (or, for
     Compose, in `container_coverage`). With `strict` (`--engines all`) it is also one error per
     parser family, which fails the scan. `dockerfile_build` adds the opt-in Dockerfile build-input
-    checks and their `container_coverage["dockerfile-build"]` scope."""
+    checks and their `container_coverage["dockerfile-build"]` scope.
+
+    A `.py` file that the scanner's Python cannot decode or parse (Python 2, an unknown coding
+    declaration, undeclared non-UTF-8 bytes) makes `parser_coverage["python"]` partial, a key
+    present only then; it is an error only with `strict`. Oversized and unreadable `.py` files and
+    parser resource limits (RecursionError, MemoryError) are errors and are also recorded there."""
     findings = []
     errors = []
     scanned = 0
@@ -198,6 +205,8 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
         coverage[build_checks.SCOPE] = _scope()
     build = build_checks.SCOPE if dockerfile_build else None
     parsers = {family: _scope() for family in PARSERS}
+    # Built-in Python check; reported only when partial. Walk and root errors already fail the scan.
+    python_scope = _scope()
     missing = {family: missing_parser(family, grammar) for family in PARSERS}
     skipped = dict.fromkeys(PARSERS, 0)
     compose_missing = "parser_not_installed" if _not_installed(COMPOSE_PARSER) else None
@@ -209,6 +218,7 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
     text_checks = {".html": html, ".htm": html, ".sql": postgres, ".mojo": check_mojo, ".🔥": check_mojo}
 
     text_checks.update(dict.fromkeys((".j2", ".jinja", ".jinja2"), inspect_jinja))
+    text_checks.update(dict.fromkeys(powershell.SUFFIXES, powershell.inspect))
 
     def walk_error(exc):
         errors.append({"path": Path(exc.filename).relative_to(root).as_posix(), "reason": "walk_error"})
@@ -231,6 +241,8 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                     if check is None:
                         continue
                     family = FAMILIES.get(path.suffix.lower())
+                # `check` is stale on Dockerfile and Compose iterations, so test `scope` first.
+                python_file = scope is None and check is python_tls
                 rel = path.relative_to(root).as_posix()
                 try:
                     if not stat.S_ISREG(path.lstat().st_mode):
@@ -245,6 +257,8 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                         raw = stream.read(LIMIT + 1)
                     if len(raw) > LIMIT:
                         errors.append({"path": rel, "reason": "size_limit"})
+                        if python_file:
+                            _record(python_scope, 0, ["size_limit"])
                         if scope:
                             _record(coverage[scope], 0, ["size_limit"])
                         if scope == "dockerfile" and build:
@@ -252,12 +266,15 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                         if family:
                             _record(parsers[family], 0, ["size_limit"])
                         continue
-                    if scope is None and check is python_tls:
+                    if python_file:
                         # Only the parser decides whether a first/second-line cookie is effective.
                         # Retain the existing UnicodeDecodeError diagnostic for undecorated files.
                         lines = raw.split(b"\n", 2)[:2]
                         declared = any(re.match(rb"^[ \t\f]*#.*?coding[:=][ \t]*[-\w.]+", line) for line in lines)
                         source = raw if declared else raw.decode("utf-8-sig")
+                    elif scope is None and check is powershell.inspect:
+                        # UTF-16 with a BOM, else UTF-8, else cp1252; NUL bytes without a BOM are rejected.
+                        source = powershell.decode(raw)
                     else:
                         source = raw.decode("utf-8-sig")
                     if scope:
@@ -285,6 +302,9 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                         if problem and strict:
                             line = f".line-{problem[1]}" if problem[1] else ""
                             errors.append({"path": rel, "reason": reason + line})
+                    elif python_file:
+                        hits = list(check(source))
+                        _record(python_scope, len(hits), [])
                     else:
                         hits = list(check(source))
                         if family:
@@ -292,8 +312,15 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
                     for hit in hits:
                         findings.append(dict(path=rel, **{k: v for k, v in asdict(hit).items() if v is not None}))
                     scanned += 1
-                except (SyntaxError, ValueError, RecursionError, OSError, ImportError, AttributeError) as exc:
+                except (SyntaxError, ValueError, RecursionError, MemoryError, OSError, ImportError,
+                        AttributeError) as exc:
                     reason = parser_error(exc)
+                    if python_file:
+                        _record(python_scope, 0, [type(exc).__name__])
+                        # Python the scanner cannot decode or parse is partial coverage, like SQL in another
+                        # dialect: an error only when strict. Read failures and resource limits stay errors.
+                        if isinstance(exc, (SyntaxError, ValueError)) and not strict:
+                            continue
                     errors.append({"path": rel, "reason": reason})
                     if scope:
                         _record(coverage[scope], 0, [reason])
@@ -320,6 +347,8 @@ def scan(root, *, grammar=None, strict=False, compose=None, images=None, discove
     settings = compose.recorded()
     if settings:
         coverage["compose"]["settings"] = settings
+    if python_scope["status"] == "partial":
+        parsers["python"] = python_scope
     return {"files_scanned": scanned, "findings": findings, "container_coverage": coverage,
             "parser_coverage": parsers,
             "errors": sorted(errors, key=lambda e: (e.get("path", ""), e["reason"]))}

@@ -171,6 +171,115 @@ rules:
       category: security
       cwe:
         - "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"
+  # lxml parsers configured to resolve external entities. A configuration review, not proof
+  # that untrusted XML reaches the parser. Older lxml defaults stay with dependency scanning.
+  # Only a True constant is matched; other truthy values such as 1 also resolve external entities.
+  - id: crab-python-xml-entities
+    languages: [python]
+    severity: WARNING
+    message: This lxml parser resolves external entities. Pass resolve_entities=False unless every input is trusted.
+    pattern-either:
+      - pattern: lxml.etree.XMLParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.ETCompatXMLParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.XMLPullParser(..., resolve_entities=True, ...)
+      - pattern: lxml.etree.iterparse(..., resolve_entities=True, ...)
+      - pattern: lxml.objectify.makeparser(..., resolve_entities=True, ...)
+    metadata:
+      category: security
+      cwe:
+        - "CWE-611: Improper Restriction of XML External Entity Reference"
+  # PyYAML calls that can construct arbitrary Python objects. yaml.load stays with Bandit B506.
+  # Matching is by the name yaml, so another module imported as yaml (ruamel.yaml) also matches.
+  # Custom loader subclasses and loaders held in variables are not modeled.
+  - id: crab-python-yaml-unsafe-load
+    languages: [python]
+    severity: WARNING
+    message: This YAML loader can construct arbitrary Python objects. Use yaml.safe_load or yaml.safe_load_all unless every input is trusted.
+    pattern-either:
+      - pattern: yaml.unsafe_load(...)
+      - pattern: yaml.unsafe_load_all(...)
+      - patterns:
+          - pattern-either:
+              - pattern: yaml.load_all($STREAM, $LOADER, ...)
+              - pattern: yaml.load_all(..., Loader=$LOADER, ...)
+          - metavariable-pattern:
+              metavariable: $LOADER
+              pattern-either:
+                - pattern: yaml.Loader
+                - pattern: yaml.UnsafeLoader
+                - pattern: yaml.CLoader
+                - pattern: yaml.CUnsafeLoader
+                - pattern: yaml.loader.Loader
+                - pattern: yaml.loader.UnsafeLoader
+                - pattern: yaml.cyaml.CLoader
+                - pattern: yaml.cyaml.CUnsafeLoader
+    metadata:
+      category: security
+      cwe:
+        - "CWE-502: Deserialization of Untrusted Data"
+  # A string or bytes literal, optionally followed by .encode(...), as the salt of a
+  # password hash or key derivation. The literal check reads the argument text, so
+  # names, module constants, f-strings and other expressions are not matched.
+  - id: crab-python-constant-salt
+    languages: [python]
+    severity: WARNING
+    message: A fixed salt lets one precomputed table cover every derived value. Generate a random salt for each value, such as os.urandom(16) or bcrypt.gensalt(), and store it with the result.
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.pbkdf2_hmac($HASH, $PASSWORD, $SALT, ...)
+          - pattern: hashlib.pbkdf2_hmac(..., salt=$SALT, ...)
+          - pattern: hashlib.scrypt(..., salt=$SALT, ...)
+          - pattern: bcrypt.hashpw($PASSWORD, $SALT)
+          - pattern: bcrypt.hashpw(..., salt=$SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC($ALGORITHM, $LENGTH, $SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC(..., salt=$SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.scrypt.Scrypt($SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.scrypt.Scrypt(..., salt=$SALT, ...)
+      - metavariable-regex:
+          metavariable: $SALT
+          regex: ^\(*(?:\s*[rRbBuU]{0,2}(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'))+\s*\)*(?:\.encode\([^()]*\))?\)*$
+      - focus-metavariable: $SALT
+    metadata:
+      category: security
+      cwe:
+        - "CWE-760: Use of a One-Way Hash with a Predictable Salt"
+  # Secure or HttpOnly turned off on a response cookie or in Django/Flask-style session settings.
+  # The whole value must be False, written literally or through a constant Opengrep resolves.
+  # A missing flag, a conditional expression or another expression that contains False is not reported.
+  - id: crab-python-cookie-secure
+    languages: [python]
+    severity: WARNING
+    message: This cookie can be sent over unencrypted HTTP. Turn the Secure attribute on (secure=True, or SESSION_COOKIE_SECURE = True) outside local development.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: $RESPONSE.set_cookie(..., secure=$FLAG, ...)
+              - pattern: $RESPONSE.set_cookie(..., secure=False, ...)
+          - patterns:
+              - pattern: SESSION_COOKIE_SECURE = $FLAG
+              - pattern: SESSION_COOKIE_SECURE = False
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"
+  - id: crab-python-cookie-httponly
+    languages: [python]
+    severity: WARNING
+    message: Scripts in the page can read this cookie. Turn the HttpOnly attribute on (httponly=True, or SESSION_COOKIE_HTTPONLY = True) unless client code must read it.
+    patterns:
+      - pattern-either:
+          - patterns:
+              - pattern: $RESPONSE.set_cookie(..., httponly=$FLAG, ...)
+              - pattern: $RESPONSE.set_cookie(..., httponly=False, ...)
+          - patterns:
+              - pattern: SESSION_COOKIE_HTTPONLY = $FLAG
+              - pattern: SESSION_COOKIE_HTTPONLY = False
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"
   - id: crab-browser-html-flow
     languages: [javascript, typescript]
     severity: ERROR
@@ -296,3 +405,30 @@ rules:
       - focus-metavariable: $VALUE
     metadata:
       cwe: [CWE-79]
+  # Express res.cookie(name, value, options) with an inline options object whose secure or
+  # httpOnly value is false, written literally or through a constant Opengrep resolves.
+  # Options held in a variable and other cookie APIs are not modeled.
+  - id: crab-js-cookie-secure
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: This cookie can be sent over unencrypted HTTP. Set the secure option to true outside local development.
+    patterns:
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., secure: $FLAG, ...})'
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., secure: false, ...})'
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-614: Sensitive Cookie in HTTPS Session Without 'Secure' Attribute"
+  - id: crab-js-cookie-httponly
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: Scripts in the page can read this cookie. Set the httpOnly option to true unless client code must read it.
+    patterns:
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., httpOnly: $FLAG, ...})'
+      - pattern: '$RESPONSE.cookie($NAME, $VALUE, {..., httpOnly: false, ...})'
+      - focus-metavariable: $FLAG
+    metadata:
+      category: security
+      cwe:
+        - "CWE-1004: Sensitive Cookie Without 'HttpOnly' Flag"

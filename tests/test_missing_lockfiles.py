@@ -1,9 +1,11 @@
 import json
+import re
 import tempfile
 import unittest
 
 from pathlib import Path
 
+from crab_risk_scan import engines
 from crab_risk_scan.pipeline import scan
 from crab_risk_scan.policy import exit_status
 from crab_risk_scan.reporting import collect, missing_lockfiles
@@ -36,3 +38,28 @@ class MissingLockfiles(unittest.TestCase):
         for name, doc in (("trivy", {"Results": [{"Target": "uv.lock"}]}),
                           ("osv", {"results": [{"source": {"type": "lockfile", "path": "uv.lock"}}]})):
             self.assertEqual(missing_lockfiles(name, doc, Path.cwd(), ["uv.lock", "sub/uv.lock"]), ["sub/uv.lock"])
+
+    def test_retains_unreported_nested_lockfiles_of_other_ecosystems(self):
+        doc = {"Results": [{"Target": "web/yarn.lock"}]}
+        self.assertEqual(missing_lockfiles("trivy", doc, Path.cwd(), ["web/yarn.lock", "api/Cargo.lock"]),
+                         ["api/Cargo.lock"])
+
+
+class ReportedLockfiles(unittest.TestCase):
+    def test_reconciled_names_are_known_lockfiles(self):
+        self.assertEqual(set(engines.REPORTED_LOCKFILES), {"trivy", "osv-scanner"})
+        for engine, names in engines.REPORTED_LOCKFILES.items():
+            with self.subTest(engine=engine):
+                self.assertTrue(names)
+                self.assertLessEqual(names, engines.LOCKFILES.keys())
+                # Manifests stay informational (unevaluated_manifests); they never fail coverage.
+                self.assertFalse({n for n in names if re.fullmatch(r"requirements.*\.txt", n)
+                                  or n.endswith(".deps.json") or n in {"go.mod", "pom.xml"}})
+
+    def test_inventory_excludes_installed_packages(self):
+        files = engines.Files(root=Path.cwd())
+        files.paths = ["uv.lock", "web/yarn.lock", "node_modules/pkg/yarn.lock", "a/node_modules/b/Cargo.lock",
+                       "requirements.txt", "web/package.json", "node_modules.lock/poetry.lock"]
+        self.assertEqual(engines.reported_lockfiles("trivy", files),
+                         ["uv.lock", "web/yarn.lock", "node_modules.lock/poetry.lock"])
+        self.assertEqual(engines.reported_lockfiles("bandit", files), [])

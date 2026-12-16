@@ -92,7 +92,7 @@ The same Opengrep rule without a valid trace is only a review. `crab/CRAB-CTR-00
 |---|---|
 | `producer`, `producer_version`, `rule_pack` | Who reported the finding. `crab` with rule pack `pinch-v1` is a built-in source or Dockerfile check, as in this example; CRAB's license policy finding uses rule pack `policy`. Saved reports often lack a version or rule pack: the Bandit import has neither. |
 | `kind` | `review` marks code a person should examine: CRAB's own checks and bundled Opengrep rules without a valid trace. `vulnerability` comes from advisories and from other engine rules. It is not stronger evidence: `B323` and `CRAB-PY-001` flag the same call. By default both kinds fail the policy. |
-| `severity`, `original_severity` | CRAB's normalized level and the producer's own value. A policy's `rules.severity` override changes `severity` only. Gitleaks reports none, so CRAB assigns one per rule ([secrets severity](../coverage.md#secrets-severity)). |
+| `severity`, `original_severity` | CRAB's normalized level and the producer's own value. A policy's `rules.severity` override, or a per-path one in `rules.scopes`, changes `severity` only. Gitleaks reports none, so CRAB assigns one per rule ([secrets severity](../coverage.md#secrets-severity)). |
 | `confidence` | Only Bandit supplies it. It appears in the JSON report and the WebUI finding drawer, not in Markdown, HTML, CSV, SARIF or DOCX. |
 | `data_flow` | The Opengrep trace from source to sink, as paths and lines. It appears in the JSON report and as SARIF `codeFlows`, not in the other reports or the WebUI. |
 | `package`, `fixed_version`, `kev`, `epss` | Package identity, the selected Trivy fix, whose applicability needs review ([#149](https://github.com/jarhu/crab-risk-scan/issues/149)), and the enrichment from the KEV and EPSS files |
@@ -130,7 +130,7 @@ jq -c '.policy | {actionable, include_review, violations}' "$WORK/r1/report.json
 ```text
 ## Prioritized findings
 
-Order: known exploited and malicious first, then severity, EPSS and CVSS.
+Order: known exploited and malicious first, then severity, EPSS and CVSS. One row per correlation group; the details below list every observation.
 
 | # | Severity | Finding | Location | Signals | Fix |
 |---|---|---|---|---|---|
@@ -138,10 +138,9 @@ Order: known exploited and malicious first, then severity, EPSS and CVSS.
 | 2 | High | opengrep/crab-browser-html-flow | app.js:2 |  |  |
 | 3 | High | CRAB-DEMO-001 in crab-demo-leaf 1.0.0 | package-lock.json |  |  |
 | 4 | Medium | crab/CRAB-CTR-001 | Dockerfile:2 |  |  |
-| 5 | Medium | bandit/B323 | client.py:4 |  |  |
-| 6 | Medium | crab/CRAB-PY-001 | client.py:4 |  |  |
+| 5 | Medium | crab/CRAB-PY-001 \(also B323\) | client.py:4 |  |  |
 
-{"actionable":6,"include_review":true,"violations":[{"gate":"severity","count":6},{"gate":"kev","count":1}]}
+{"actionable":5,"include_review":true,"violations":[{"gate":"severity","count":5},{"gate":"kev","count":1}]}
 ```
 
 The medium advisory comes first because KEV lists it: known exploited and malicious findings rank above severity, then EPSS and CVSS break ties ([shared content](../reporting.md#shared-content)). Without `--policy`, the default policy fails on every unsuppressed finding, review signals included, and the KEV gate counts the listed advisory again. A [policy file](../integrations.md#policy-exceptions-and-gates) can raise the threshold, set `include_review: false` or add an EPSS gate.
@@ -156,7 +155,7 @@ grep -E '^(## |### |- |Dependency paths)' "$WORK/r1-remediation.md"
 
 ```text
 exit 0
-- Policy violation: severity (6)
+- Policy violation: severity (5)
 - Policy violation: kev (1)
 ## package-lock.json: crab-demo-leaf 1.0.0 (npm)
 Dependency paths: not supplied.
@@ -180,16 +179,16 @@ jq -c '.groups[] | select(.observations | length > 1) | .observations' "$WORK/r1
 ```
 
 ```text
-{"findings":6,"groups":5,"actionable":6}
+{"findings":6,"groups":5,"actionable":5}
 ["1fa5a64d0eca8a0447b10388e384d006823f4c3cf7d7ac18972a325287c5e633","4a2ab9741983494255f37237252fc874054b865bad624e939c3e13dc0605fffe"]
 ```
 
-The multi-member group holds `crab/CRAB-PY-001` and `bandit/B323`: two producers flagged the same file and byte extent. Grouping links them but removes nothing, so the gate still counts six findings in five groups ([#132](https://github.com/jarhu/crab-risk-scan/issues/132)). Exceptions also work per fingerprint: accepting `CRAB-PY-001` leaves `B323` open.
+The multi-member group holds `crab/CRAB-PY-001` and `bandit/B323`: two producers flagged the same file and byte extent. Grouping removes no finding: the report keeps six findings with their own fingerprints, but the gate, the summary counts and the prioritized table count five groups ([#132](https://github.com/jarhu/crab-risk-scan/issues/132)). The prioritized table shows the pair as one row, `crab/CRAB-PY-001 (also B323)`, and the detail tables, CSV and SARIF still list both. Exceptions still work per fingerprint: accepting `CRAB-PY-001` leaves `B323` open, so the group still counts until both are accepted.
 
 | Unit | What it is | Where |
 |---|---|---|
-| Observation | One producer's finding with one fingerprint. Gates, exceptions, comparisons and per-finding exports count observations. | `findings[]` |
-| Correlation group | Observations of one issue: the TLS pair `crab/CRAB-PY-001` and `bandit/B323` on the same byte extent (the only source pair CRAB correlates), or the same package URL and version in the same manifest or image with equal advisory IDs or aliases. The group carries the highest member severity. | `groups[]` |
+| Observation | One producer's finding with one fingerprint. Exceptions, comparisons, detail tables, CSV rows, SARIF and Code Quality work per observation. | `findings[]` |
+| Correlation group | Observations of one issue: the TLS pair `crab/CRAB-PY-001` and `bandit/B323` on the same byte extent (the only source pair CRAB correlates), or the same package URL and version in the same manifest or image with equal advisory IDs or aliases. The group carries the highest member severity. Policy gates, summary counts and prioritized tables count groups, each from its unsuppressed members; CSV marks each row's `group`. | `groups[]` |
 | Remediation action | One package in one manifest, with one or more proposed changes, the advisories each addresses and the observations behind them | `crab-risk-scan remediation` |
 
 ### 7. Review exceptions and their expiry
@@ -231,13 +230,13 @@ echo "exit $?"
   "minimum_severity": "unknown",
   "new_only": false,
   "include_review": true,
-  "actionable": 5,
+  "actionable": 4,
   "suppressed": 1,
   "disabled_findings": 0,
   "violations": [
     {
       "gate": "severity",
-      "count": 5
+      "count": 4
     },
     {
       "gate": "kev",
@@ -259,7 +258,7 @@ exit 1
 
 | Result | Meaning | Action |
 |---|---|---|
-| `suppressed: 1` | The `not_affected` entry suppresses `trivy/CRAB-DEMO-001`, so 5 of 6 findings remain actionable | Re-review before it expires |
+| `suppressed: 1` | The `not_affected` entry suppresses `trivy/CRAB-DEMO-001`, so 4 of the 5 groups remain actionable | Re-review before it expires |
 | `expired_exceptions` | The entry for `crab/CRAB-CTR-001` expired, so that finding counts again | Review again and renew with a new date, or fix |
 | `stale_exceptions` | The entry matches no finding in this report | Find out why before you delete it: the code was fixed, the flagged lines or path changed, or the producer did not run. A stale entry is not evidence of a fix. |
 
@@ -332,7 +331,7 @@ exit 0
 `<fingerprint>` differs on every run, because the keyed fingerprint is an HMAC over the flagged line with the generated key. The scan still exits 1 because it ran without the exception; the gate with the exception passes. A keyed fingerprint changes with the key, so:
 
 - Use one key for every scanner of a project and keep it in a secret store ([CI usage](../ci.md#usage)). Never commit it or reuse a published one. On the self-hosted server, all workers of a deployment share one key and apply it to every project they serve, so every CI runner that uploads to any project on that server needs that key too. Separate keys per project need separate server deployments ([workers](../server.md#workers)).
-- After a key is lost or rotated, review the credential exceptions again and take a new baseline. When the same producer still reports credentials, a key change leaves earlier occurrences unverified ([#195](https://github.com/jarhu/crab-risk-scan/issues/195)).
+- After a key is lost or rotated, review the credential exceptions again and take a new baseline. When the same producer still reports credentials, a key change leaves earlier occurrences unverified.
 - A placeholder or test value needs the same review as a real credential: a pattern match does not validate a credential, and an exception does not rotate one.
 
 ### 9. Apply the fix and compare scans
@@ -389,7 +388,7 @@ Three findings are absent from r2, but only one is a verified fix. CRAB's built-
 | It is a license policy finding, a Docker Bench result or an image-reference finding (`CRAB-IMGREF-*`): these are never verified | Not shown |
 | It is a container image or rendered Compose finding without comparable image or Compose evidence | Not shown |
 
-Real engine runs with `complete` status, one import per producer on each side, the same version and rule pack, and no errors can produce `fixed` for their findings. The other way round, a `fixed` entry for a credential is only as good as the key: a changed or missing key can produce a false fix ([#195](https://github.com/jarhu/crab-risk-scan/issues/195)).
+Real engine runs with `complete` status, one import per producer on each side, the same version and rule pack, and no errors can produce `fixed` for their findings. A `fixed` credential entry needs either no credential from that producer in the scan or the same key on both sides (equal `credential_key_id`) with an identity on every remaining credential from that producer (image secrets excepted); otherwise it is `unverified`.
 
 The reviewed exceptions now read differently:
 
@@ -508,7 +507,7 @@ The server keeps each project's scans, findings, exceptions and history. Maintai
 
 - `GET /scans/{id}/compare?base={id}` and the WebUI Compare page list new, fixed and unverified findings and count unchanged ones. Uploading this guide's r1 and r2 reports gives the same fixed and unverified findings as step 9. In the WebUI, select both scans on the Scan history page, from one page or from different pages; the newer scan is the head.
 - Both scans must belong to one project, and the server does not require a repository URL: two scans without one match, unlike the CLI. Give every scan a repository URL so that both comparisons agree.
-- Finding history marks a finding `open`, `unverified` or `resolved` per stream; only a scan without errors and with comparable coverage resolves it ([finding history](../api.md#finding-history)). A changed credential key can resolve a credential that is still present ([#195](https://github.com/jarhu/crab-risk-scan/issues/195)).
+- Finding history marks a finding `open`, `unverified` or `resolved` per stream; only a scan without errors and with comparable coverage resolves it ([finding history](../api.md#finding-history)). After a key change, earlier credential occurrences stay `unverified` while the producer still reports credentials.
 
 ### Scan-time gate and current triage
 

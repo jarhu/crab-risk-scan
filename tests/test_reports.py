@@ -431,6 +431,7 @@ class ReportTests(unittest.TestCase):
                 "checkov": {"check_type": "terraform", "results": {"failed_checks": [
                     {"check_id": "CKV_AWS_24", "file_path": "/main.tf", "repo_file_path": "/main.tf",
                      "resource": "aws_security_group.demo", "file_line_range": [1, 2], "severity": None,
+                     "check_name": "SYNTHETIC_CANARY",
                      "guideline": "https://docs.prismacloud.io/en/enterprise-edition/policy-reference",
                      "code_block": [[1, "SYNTHETIC_CANARY"]]}]}},
                 "shellcheck": [{"code": 2086, "level": "info", "file": "run.sh", "line": 2, "endLine": 2,
@@ -498,6 +499,8 @@ class ReportTests(unittest.TestCase):
             self.assertEqual(by_rule["G204"]["severity"], "high")
             self.assertEqual(by_rule["CKV_AWS_24"]["help_uri"],
                              "https://docs.prismacloud.io/en/enterprise-edition/policy-reference")
+            self.assertEqual(by_rule["CKV_AWS_24"]["message"],
+                             "Review checkov rule CKV_AWS_24 at the reported location.")
             self.assertEqual(by_rule["SC2086"]["help_uri"], "https://www.shellcheck.net/wiki/SC2086")
             self.assertTrue(by_rule["PSAvoidUsingPlainTextForPassword"]["help_uri"].endswith(
                 "/rules/avoidusingplaintextforpassword"))
@@ -561,6 +564,51 @@ class FrameworkCoverageTests(unittest.TestCase):
         self.assertEqual(report["imports"][0]["frameworks"], [
             {"framework": "kubernetes", "status": "partial", "reason": "checks_skipped", "findings": 0}])
         self.assertNotIn("SYNTHETIC_CANARY", json.dumps(report))
+
+    def test_catalogue_names_keep_fingerprints_groups_exceptions_and_baselines(self):
+        # Issue #141: naming the check from CRAB's catalogue changes only `message` and `help_uri`.
+        rows = [{"check_id": "CKV2_GHA_1", "check_name": "Ensure top-level permissions are not set to write-all",
+                 "file_path": "/.github/workflows/ci.yml", "repo_file_path": "/.github/workflows/ci.yml",
+                 "resource": "on(push)", "file_line_range": [0, 9]},
+                {"check_id": "CKV_GHA_2", "check_name": "Ensure run commands are not vulnerable to shell injection",
+                 "file_path": "/.github/workflows/ci.yml", "repo_file_path": "/.github/workflows/ci.yml",
+                 "resource": "jobs(build).steps[1]", "file_line_range": [4, 6]}]
+        bare = [{key: value for key, value in row.items() if key != "check_name"} for row in rows]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder, root = Path(tmp), Path(tmp) / "repo"
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "ci.yml").write_text("on: push\n" * 9)
+
+            def scan(failed, *args):
+                report = save(folder, "checkov.json", {"check_type": "github_actions",
+                                                       "results": {"failed_checks": failed}})
+                run = cli("scan", root, "--engines", "none", "--checkov", report,
+                          "--repository", "https://git.example/demo.git", *args)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                return validate(json.loads(run.stdout))
+
+            old, new = scan(bare), scan(rows)
+            self.assertEqual([f["message"] for f in old["findings"]],
+                             ["Review checkov rule CKV2_GHA_1 at the reported location.",
+                              "Review checkov rule CKV_GHA_2 at the reported location."])
+            self.assertNotIn("help_uri", json.dumps(old["findings"]))
+            self.assertTrue(all("(Ensure " in f["message"] and f["help_uri"] for f in new["findings"]))
+
+            def stable(report):
+                return ([{key: value for key, value in f.items() if key not in ("message", "help_uri")}
+                         for f in report["findings"]], report["groups"], report["policy"])
+
+            self.assertEqual(stable(new), stable(old))
+            base = save(folder, "base.json", old)
+            exceptions = save(folder, "exceptions.json", {"version": 2, "exceptions": [
+                {"fingerprint": old["findings"][0]["fingerprint"], "status": "not_affected",
+                 "justification": "protected_at_runtime", "reason": "Synthetic review", "reviewer": "platform-team"}]})
+            compared = scan(rows, "--new-since", str(base), "--exceptions", str(exceptions))
+            self.assertEqual(compared["comparison"]["new"], 0)
+            plain = scan(bare, "--exceptions", str(exceptions))
+            self.assertEqual([f.get("exception", {}).get("status") for f in compared["findings"]],
+                             [f.get("exception", {}).get("status") for f in plain["findings"]])
+            self.assertEqual(compared["findings"][0]["exception"]["status"], "not_affected")
 
     def test_multiple_blocks_preserve_evidence_and_incompleteness(self):
         hit = {"check_id": "CKV_1", "file_path": "/main.tf", "file_line_range": [1, 1], "resource": "demo.test"}

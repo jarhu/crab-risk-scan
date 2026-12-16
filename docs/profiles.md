@@ -48,7 +48,7 @@ A control lists alternative evidence sets. One set whose every requirement holds
 | `image` | Every `--image-archive` was read completely, no requested platform is missing, failed or unsupported, and the `image-config` scope is complete; one clean platform never covers another |
 | `checkov` | Never: a Checkov framework row records no per-check result, so it can only produce findings |
 
-A disabled mapped rule (`rules.disabled`) prevents any set from establishing the control. Suppressed findings do not count as findings and do not block a set. A rule removed by a disabled rule cannot be recovered by a later `gate`.
+A disabled mapped rule (`rules.disabled`), or a path scope in `rules.scopes` that removed a finding of one, prevents any set from establishing the control. Suppressed findings do not count as findings and do not block a set. A rule removed by a disabled rule cannot be recovered by a later `gate`.
 
 ### Evidence gap reasons
 

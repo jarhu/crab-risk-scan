@@ -676,6 +676,29 @@ class FindingTests(ServerCase):
         result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
         self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([root], []))
 
+    def test_compare_keeps_a_python_fix_unverified_while_the_head_has_unparsed_python(self):
+        # Issue #142: a .py file the scanner could not parse may still hold CRAB-PY-001.
+        python = fingerprint("CRAB-PY-001")
+        base_id = self.upload()["id"]
+        skipped = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+
+        def head(**python_scope):
+            document = fixture()
+            document["findings"] = [f for f in document["findings"] if f["fingerprint"] != python]
+            document["parser_coverage"] = {"sql": skipped, "mojo": skipped, "jinja": skipped}
+            if python_scope:
+                document["parser_coverage"]["python"] = python_scope
+            return document
+
+        partial = self.upload(report=head(status="partial", targets=2, findings=0, reasons=["SyntaxError"]))
+        self.assertIs(partial["coverage_complete"], False)
+        self.assertIs(self.ok("GET", f"/scans/{partial['id']}")["coverage_complete"], False)
+        result = self.ok("GET", f"/scans/{partial['id']}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["unverified"]], result["fixed"]), ([python], []))
+        complete = self.upload(report=head())["id"]
+        result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([python], []))
+
     def test_compare_requires_the_same_target_and_repository(self):
         base_id = self.upload()["id"]
         count = len(fixture()["findings"])
@@ -955,6 +978,54 @@ class JobTests(ServerCase):
         workers = self.ok("GET", "/workers")
         self.assertEqual([(w["name"], w["active"], w["current_job"]) for w in workers["items"]],
                          [("w1", True, None), ("w2", True, None)])
+
+    def test_job_shows_status_and_error_count_of_its_scan(self):
+        # #140: a job succeeds whenever the worker returns a report, even when engines failed.
+        from crab_risk_scan.server.db import Scan
+        queued = self.job()
+        self.assertEqual((queued["scan_status"], queued["scan_errors"]), (None, None))
+        self.claim()
+        report = fixture()
+        report["errors"] = [{"reason": "database_missing", "producer": "trivy"},
+                            {"reason": "database_missing", "producer": "osv-scanner"}]
+        scan_id = self.ok("POST", f"/jobs/{queued['id']}/complete", self.worker,
+                          json={"report": report, "worker": "w1"})["scan_id"]
+        clean = self.job()
+        self.claim()
+        self.ok("POST", f"/jobs/{clean['id']}/complete", self.worker, json={"report": fixture(), "worker": "w1"})
+        waiting = self.job()
+        fields = lambda item: (item["status"], item["scan_status"], item["scan_errors"], item["error"])
+        expected = {queued["id"]: ("succeeded", "incomplete", 2, None), clean["id"]: ("succeeded", "failed", 0, None),
+                    waiting["id"]: ("queued", None, None, None)}
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), expected[queued["id"]])
+        for route in ("/jobs", "/projects/demo/jobs"):
+            self.assertEqual({item["id"]: fields(item) for item in self.ok("GET", route)["items"]}, expected, route)
+        with self.app.state.sessions() as db:
+            db.execute(update(Scan).where(Scan.id == scan_id).values(coverage=None, stream_id=None))
+            db.commit()
+        # A pending scan has no stored error list yet; its status still says incomplete.
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), ("succeeded", "incomplete", None, None))
+        self.ok("DELETE", f"/scans/{scan_id}", status=204)
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), ("succeeded", None, None, None))
+
+    def test_job_list_loads_scans_in_one_query(self):
+        from sqlalchemy import event
+        for _ in range(3):
+            job = self.job()
+            self.claim()
+            self.ok("POST", f"/jobs/{job['id']}/complete", self.worker, json={"report": fixture(), "worker": "w1"})
+        statements = []
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement.lower())
+        event.listen(self.app.state.engine, "before_cursor_execute", capture)
+        try:
+            for route in ("/jobs", "/projects/demo/jobs"):
+                del statements[:]
+                self.assertEqual([item["scan_errors"] for item in self.ok("GET", route)["items"]], [0, 0, 0])
+                self.assertEqual(sum("from scans" in sql for sql in statements), 1, route)
+                self.assertFalse(any("report_gz" in sql for sql in statements), route)
+        finally:
+            event.remove(self.app.state.engine, "before_cursor_execute", capture)
 
     def test_expiry_and_reassignment_to_same_worker_reject_old_claim(self):
         job = self.job()
