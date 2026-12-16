@@ -173,6 +173,7 @@ rules:
         - "CWE-22: Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')"
   # lxml parsers configured to resolve external entities. A configuration review, not proof
   # that untrusted XML reaches the parser. Older lxml defaults stay with dependency scanning.
+  # Only a True constant is matched; other truthy values such as 1 also resolve external entities.
   - id: crab-python-xml-entities
     languages: [python]
     severity: WARNING
