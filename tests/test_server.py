@@ -1500,6 +1500,20 @@ class SnapshotLabelOptionTests(LegacySchedules, ServerCase):
         updated = self.ok("PATCH", path, json={"source": self.source, "options": {"branch": "x"}})
         self.assertEqual((updated["source"], updated["options"]), (self.source, {"branch": "x"}))
 
+    def test_rejected_source_change_leaves_cron_unchanged(self):
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": {"branch": "feature/demo"}})
+        before, = self.schedules()
+        detail = self.ok("PATCH", f"/schedules/{created['id']}", status=422,
+                         json={"cron": "0 4 * * *", "source": self.git})["detail"]
+        self.assertIn("stored options.branch applies to path sources only", detail)
+        after, = self.schedules()
+        self.assertEqual(after["cron"], "0 3 * * *")
+        self.assertIsNotNone(after["next_run_at"])
+        for field in ("cron", "next_run_at", "source", "options"):
+            with self.subTest(field=field):
+                self.assertEqual(after[field], before[field])
+
     def test_legacy_git_schedule_with_labels_keeps_running(self):
         stored = {**self.labels, "sbom": True}
         schedule_id = self.legacy(stored, source=self.git)
@@ -1535,8 +1549,8 @@ class SnapshotLabelOptionTests(LegacySchedules, ServerCase):
                 self.assertEqual(detail, service.SCHEDULE_REVISION)
         detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
             "cron": "0 3 * * *", "source": self.git, "options": {"revision": "abc123"}})["detail"]
-        self.assertIn("options.revision", detail)
-        self.assertNotIn("abc123", detail)
+        self.assertEqual(detail, "options.revision applies to path sources only; a git job takes the revision "
+                                 "from its checkout and the branch from source.ref")
         self.assertEqual(self.schedules(), [])
 
         created = self.ok("POST", "/projects/demo/schedules", status=201, json={
