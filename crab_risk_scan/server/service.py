@@ -697,10 +697,57 @@ def check_schedule_capacity(db, project_id):
         raise ApiError(422, f"the project already has {MAX_SCHEDULES} schedules")
 
 
-def validate_options(options):
+SNAPSHOT_LABELS = ("revision", "branch")
+
+
+def forbidden_labels(options, *, source_type):
+    """Snapshot labels in `options` that a source of `source_type` does not take. Only git sources
+    reject them: a git job labels its scan from its checkout and source.ref, and the worker ignores
+    option labels on it. Path sources (and their queued forms) keep them."""
+    if source_type != "git":
+        return []
+    return [field for field in SNAPSHOT_LABELS if field in options]
+
+
+def check_labels(options, *, source_type, stored=False):
+    forbidden = forbidden_labels(options, source_type=source_type)
+    if forbidden:
+        names = " and ".join(f"options.{field}" for field in forbidden)
+        verb = "applies" if len(forbidden) == 1 else "apply"
+        if stored:
+            raise ApiError(422, f"the schedule's stored {names} {verb} to path sources only; "
+                                "send options without them together with the new source")
+        raise ApiError(422, f"{names} {verb} to path sources only; a git job takes the revision "
+                            "from its checkout and the branch from source.ref")
+
+
+SCHEDULE_REVISION = "schedules do not accept options.revision; a fixed revision goes stale on the next commit"
+
+
+def without_revision(options):
+    """Schedule options as a run uses them. A fixed revision would go stale on the first new commit
+    and override the revision a path job reads from its checkout, so every run leaves it out.
+    Values other than a dict are returned unchanged for validate_options to reject."""
+    if isinstance(options, dict):
+        return {key: value for key, value in options.items() if key != "revision"}
+    return options
+
+
+def validate_options(options, *, source_type, schedule=False, lenient=False):
+    """Validate job or schedule options for a source of `source_type`. With `schedule`, used when
+    creating or updating a schedule, options.revision is rejected for every source. With `lenient`,
+    used when re-checking a stored schedule, labels the source does not take are dropped instead of
+    rejected."""
     options = options or {}
     if not isinstance(options, dict) or set(options) - {"engines", "sbom", "fail_on", "branch", "revision"}:
         raise ApiError(422, "options accept engines, sbom, fail_on, branch and revision")
+    if lenient:
+        forbidden = forbidden_labels(options, source_type=source_type)
+        options = {key: value for key, value in options.items() if key not in forbidden}
+    else:
+        check_labels(options, source_type=source_type)
+        if schedule and "revision" in options:
+            raise ApiError(422, SCHEDULE_REVISION)
     result = {}
     for field in ("branch", "revision"):
         if field in options:
@@ -965,6 +1012,8 @@ def enqueue_due(db, settings, now=None):
         if won != 1:
             db.rollback()
             continue
+        # A revision stored before schedules rejected it is left out of every run, even a failed one.
+        options = without_revision(options)
         job = new_job(project_id, source, options, settings, schedule_id=schedule_id)
         try:
             scan_path = db.scalar(select(Project.scan_path).where(Project.id == project_id))
@@ -974,7 +1023,9 @@ def enqueue_due(db, settings, now=None):
             job.status, job.finished_at, job.error = "failed", now, f"schedule source rejected: {exc.detail}"
         else:
             try:
-                job.options = validate_options(options)
+                # A schedule stored with labels on a git source before they were rejected keeps
+                # running; its jobs leave the labels out, as the worker ignored them anyway.
+                job.options = validate_options(options, source_type=checked["type"], lenient=True)
             except ApiError as exc:
                 job.status, job.finished_at, job.error = "failed", now, f"schedule options rejected: {exc.detail}"
         if job.status != "failed":

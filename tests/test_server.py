@@ -1365,7 +1365,25 @@ class ScheduleApiTests(ServerCase):
         self.assertEqual(self.call("DELETE", f"/schedules/{created['id']}").status_code, 404)
 
 
-class EngineOptionTests(ServerCase):
+class LegacySchedules:
+    """Store schedules directly, as an older release would have, and run the scheduler once."""
+
+    def legacy(self, options, source=None):
+        with self.app.state.sessions() as db:
+            schedule = Schedule(project_id=self.created["id"], cron="0 3 * * *", source=source or self.source,
+                                options=options, enabled=True, admin_source=True,
+                                next_run_at=utcnow() - timedelta(minutes=1))
+            db.add(schedule)
+            db.commit()
+            return schedule.id
+
+    def fire(self):
+        with self.app.state.sessions() as db:
+            created = service.enqueue_due(db, self.settings)
+            return [db.get(Job, job_id) for job_id in created]
+
+
+class EngineOptionTests(LegacySchedules, ServerCase):
     def setUp(self):
         super().setUp()
         self.created = self.project()
@@ -1396,20 +1414,6 @@ class EngineOptionTests(ServerCase):
         self.assertEqual(self.call("PATCH", f"/schedules/{created['id']}",
                                    json={"options": {"engines": "nosuch"}}).status_code, 422)
 
-    def legacy(self, options, source=None):
-        with self.app.state.sessions() as db:
-            schedule = Schedule(project_id=self.created["id"], cron="0 3 * * *", source=source or self.source,
-                                options=options, enabled=True, admin_source=True,
-                                next_run_at=utcnow() - timedelta(minutes=1))
-            db.add(schedule)
-            db.commit()
-            return schedule.id
-
-    def fire(self):
-        with self.app.state.sessions() as db:
-            created = service.enqueue_due(db, self.settings)
-            return [db.get(Job, job_id) for job_id in created]
-
     def test_legacy_schedule_with_unknown_engine(self):
         schedule_id = self.legacy({"engines": "nosuch"})
         self.assertEqual(self.call("PATCH", f"/schedules/{schedule_id}",
@@ -1429,6 +1433,187 @@ class EngineOptionTests(ServerCase):
         job, = self.fire()
         self.assertEqual(job.status, "failed")
         self.assertTrue(job.error.startswith("schedule source rejected:"), job.error)
+
+
+class SnapshotLabelOptionTests(LegacySchedules, ServerCase):
+    settings_overrides = {"git_hosts": (("example.com", None),)}
+
+    def setUp(self):
+        super().setUp()
+        self.created = self.project()
+        self.source = {"type": "path", "path": str(self.repos / "demo")}
+        self.git = {"type": "git", "url": "https://example.com/r.git"}
+        self.labels = {"revision": "abc123", "branch": "feature/demo"}
+
+    def jobs(self):
+        return self.ok("GET", "/projects/demo/jobs")["total"]
+
+    def schedules(self):
+        return self.ok("GET", "/projects/demo/schedules")["items"]
+
+    def test_job_labels_are_for_path_sources_only(self):
+        job = self.ok("POST", "/projects/demo/jobs", status=201,
+                      json={"source": self.source, "options": self.labels})
+        self.assertEqual((job["options"]["revision"], job["options"]["branch"]), ("abc123", "feature/demo"))
+        stored = self.jobs()
+        for source in (self.git, {**self.git, "ref": "main"}):
+            for options, names in (({"revision": "abc123"}, ["options.revision"]),
+                                   ({"branch": "feature/demo"}, ["options.branch"]),
+                                   (self.labels, ["options.revision", "options.branch"]),
+                                   ({"branch": "--bad"}, ["options.branch"])):
+                with self.subTest(source=source, options=options):
+                    detail = self.ok("POST", "/projects/demo/jobs", status=422,
+                                     json={"source": source, "options": options})["detail"]
+                    self.assertIn("path sources only", detail)
+                    for name in names:
+                        self.assertIn(name, detail)
+                    self.assertNotIn("abc123", detail)
+                    self.assertNotIn("feature/demo", detail)
+        self.assertEqual(self.jobs(), stored)
+        self.ok("POST", "/projects/demo/jobs", status=201, json={"source": self.git, "options": {"sbom": True}})
+        self.assertEqual(self.ok("POST", "/projects/demo/jobs", status=422,
+                                 json={"source": self.git, "options": {"nosuch": 1}})["detail"],
+                         "options accept engines, sbom, fail_on, branch and revision")
+
+    def test_schedule_labels_are_checked_against_the_effective_source(self):
+        detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
+            "cron": "0 3 * * *", "source": self.git, "options": {"branch": "feature/demo"}})["detail"]
+        self.assertIn("options.branch applies to path sources only", detail)
+        branch = {"branch": "feature/demo"}
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": branch})
+        self.assertEqual(created["options"], branch)
+        path = f"/schedules/{created['id']}"
+
+        detail = self.ok("PATCH", path, status=422, json={"source": self.git})["detail"]
+        self.assertIn("stored options.branch applies to path sources only", detail)
+        self.assertIn("send options without them", detail)
+        schedule, = self.schedules()
+        self.assertEqual((schedule["source"], schedule["options"]), (self.source, branch))
+
+        updated = self.ok("PATCH", path, json={"source": self.git, "options": {"sbom": True}})
+        self.assertEqual((updated["source"], updated["options"]), (self.git, {"sbom": True}))
+        self.assertIn("path sources only",
+                      self.ok("PATCH", path, status=422, json={"options": {"branch": "x"}})["detail"])
+        self.ok("PATCH", path, status=422, json={"source": dict(self.git), "options": {"revision": "abc"}})
+        self.assertEqual(self.schedules()[0]["options"], {"sbom": True})
+        updated = self.ok("PATCH", path, json={"source": self.source, "options": {"branch": "x"}})
+        self.assertEqual((updated["source"], updated["options"]), (self.source, {"branch": "x"}))
+
+    def test_rejected_source_change_leaves_cron_unchanged(self):
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": {"branch": "feature/demo"}})
+        before, = self.schedules()
+        detail = self.ok("PATCH", f"/schedules/{created['id']}", status=422,
+                         json={"cron": "0 4 * * *", "source": self.git})["detail"]
+        self.assertIn("stored options.branch applies to path sources only", detail)
+        after, = self.schedules()
+        self.assertEqual(after["cron"], "0 3 * * *")
+        self.assertIsNotNone(after["next_run_at"])
+        for field in ("cron", "next_run_at", "source", "options"):
+            with self.subTest(field=field):
+                self.assertEqual(after[field], before[field])
+
+    def test_legacy_git_schedule_with_labels_keeps_running(self):
+        stored = {**self.labels, "sbom": True}
+        schedule_id = self.legacy(stored, source=self.git)
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"sbom": True})
+        with self.app.state.sessions() as db:
+            self.assertEqual(db.get(Schedule, schedule_id).options, stored)
+
+        path = f"/schedules/{schedule_id}"
+        self.assertEqual(self.ok("PATCH", path, json={"enabled": False})["options"], stored)
+        self.ok("PATCH", path, json={"cron": "0 4 * * *"})
+        self.ok("PATCH", path, json={"source": dict(self.git)})
+        self.assertIn("stored", self.ok("PATCH", path, status=422, json={
+            "source": {"type": "git", "url": "https://example.com/other.git"}})["detail"])
+        self.ok("PATCH", path, status=422, json={"options": stored})
+        schedule, = self.schedules()
+        self.assertEqual((schedule["source"], schedule["options"], schedule["cron"]),
+                         (self.git, stored, "0 4 * * *"))
+
+    def test_legacy_path_schedule_keeps_its_branch(self):
+        self.legacy(self.labels)
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"branch": "feature/demo"})
+
+    def test_schedules_reject_a_fixed_revision(self):
+        for source, options in ((self.source, {"revision": "abc123"}), (self.source, self.labels),
+                                (self.source, {"revision": "../x", "engines": "none"})):
+            with self.subTest(options=options):
+                detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
+                    "cron": "0 3 * * *", "source": source, "options": options})["detail"]
+                self.assertEqual(detail, service.SCHEDULE_REVISION)
+        detail = self.ok("POST", "/projects/demo/schedules", status=422, json={
+            "cron": "0 3 * * *", "source": self.git, "options": {"revision": "abc123"}})["detail"]
+        self.assertEqual(detail, "options.revision applies to path sources only; a git job takes the revision "
+                                 "from its checkout and the branch from source.ref")
+        self.assertEqual(self.schedules(), [])
+
+        created = self.ok("POST", "/projects/demo/schedules", status=201, json={
+            "cron": "0 3 * * *", "source": self.source, "options": {"branch": "feature/demo"}})
+        self.assertEqual(created["options"], {"branch": "feature/demo"})
+        path = f"/schedules/{created['id']}"
+        self.assertEqual(self.ok("PATCH", path, status=422, json={
+            "options": {"revision": "abc123", "branch": "main"}})["detail"], service.SCHEDULE_REVISION)
+        self.assertEqual(self.schedules()[0]["options"], {"branch": "feature/demo"})
+        self.assertEqual(self.ok("PATCH", path, json={"options": {"branch": "main"}})["options"], {"branch": "main"})
+
+    def test_jobs_keep_accepting_a_revision(self):
+        job = self.ok("POST", "/projects/demo/jobs", status=201,
+                      json={"source": self.source, "options": {"revision": "abc123"}})
+        self.assertEqual(job["options"], {"revision": "abc123"})
+
+    def test_legacy_schedule_revision_is_dropped(self):
+        stored = {"revision": "abc123", "branch": "main", "engines": "none"}
+        schedule_id = self.legacy(stored)
+        path = f"/schedules/{schedule_id}"
+        self.assertEqual(self.schedules()[0]["options"], stored)
+        self.assertEqual(self.ok("PATCH", path, json={"enabled": True})["options"], stored)
+        self.assertEqual(self.ok("PATCH", path, json={"cron": "0 4 * * *"})["options"], stored)
+        self.assertEqual(self.ok("PATCH", path, status=422, json={"options": stored})["detail"],
+                         service.SCHEDULE_REVISION)
+        with self.app.state.sessions() as db:
+            db.get(Schedule, schedule_id).next_run_at = utcnow() - timedelta(minutes=1)
+            db.commit()
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"branch": "main", "engines": "none"})
+        with self.app.state.sessions() as db:
+            self.assertEqual(db.get(Schedule, schedule_id).options, stored)
+        updated = self.ok("PATCH", path, json={"options": {"branch": "main", "engines": "none"}})
+        self.assertEqual(updated["options"], {"branch": "main", "engines": "none"})
+        self.assertEqual(self.schedules()[0]["options"], {"branch": "main", "engines": "none"})
+
+    def test_legacy_schedule_revision_does_not_block_a_source_change(self):
+        stored = {"revision": "abc123", "engines": "none"}
+        schedule_id = self.legacy(stored)
+        updated = self.ok("PATCH", f"/schedules/{schedule_id}", json={"source": self.git})
+        self.assertEqual((updated["source"], updated["options"]), (self.git, stored))
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"engines": "none"})
+
+    def test_legacy_schedule_with_an_invalid_revision_still_runs(self):
+        self.legacy({"revision": "../x", "engines": "none"})
+        job, = self.fire()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(job.options, {"engines": "none"})
+
+    def test_failed_schedule_run_does_not_keep_the_revision(self):
+        self.legacy({"revision": "abc123", "engines": "nosuch"})
+        job, = self.fire()
+        self.assertEqual(job.status, "failed")
+        self.assertTrue(job.error.startswith("schedule options rejected:"), job.error)
+        self.assertEqual(job.options, {"engines": "nosuch"})
+        self.legacy({"revision": "abc123"}, source={"type": "path", "path": str(self.base / "elsewhere")})
+        job, = self.fire()
+        self.assertEqual(job.status, "failed")
+        self.assertTrue(job.error.startswith("schedule source rejected:"), job.error)
+        self.assertEqual(job.options, {})
 
 
 class DashboardTests(ServerCase):
