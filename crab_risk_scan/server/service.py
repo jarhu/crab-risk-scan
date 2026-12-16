@@ -721,7 +721,7 @@ def check_labels(options, *, source_type, stored=False):
                             "from its checkout and the branch from source.ref")
 
 
-SCHEDULE_REVISION = "schedules do not accept options.revision; each run takes the revision from the checkout"
+SCHEDULE_REVISION = "schedules do not accept options.revision; a fixed revision goes stale on the next commit"
 
 
 def without_revision(options):
