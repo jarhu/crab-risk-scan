@@ -579,7 +579,7 @@ def create_schedule(key: str, body: ScheduleCreate, request: Request, db=Depends
                                      confined=not principal.is_admin)
     service.check_schedule_capacity(db, project.id)
     schedule = Schedule(project_id=project.id, cron=cron.text, source=source, admin_source=principal.is_admin,
-                        options=service.validate_options(body.options, source_type=source["type"]),
+                        options=service.validate_options(body.options, source_type=source["type"], schedule=True),
                         enabled=body.enabled,
                         next_run_at=cron.next_after(utcnow()) if body.enabled else None)
     db.add(schedule)
@@ -620,12 +620,14 @@ def update_schedule(schedule_id: int, body: SchedulePatch, request: Request, db=
         schedule.admin_source = principal.is_admin
     # Options are checked against the effective source. Stored options are checked only when the
     # source changes, so a legacy git schedule with labels can still be enabled, disabled or
-    # rescheduled. A rejected request is not committed.
+    # rescheduled. A stored revision is left out of that check, as every run drops it anyway.
+    # A rejected request is not committed.
     source_type = schedule.source.get("type") if isinstance(schedule.source, dict) else None
     if "options" in fields:
-        schedule.options = service.validate_options(body.options, source_type=source_type)
+        schedule.options = service.validate_options(body.options, source_type=source_type, schedule=True)
     elif source_changed:
-        service.check_labels(schedule.options or {}, source_type=source_type, stored=True)
+        service.check_labels(service.without_revision(schedule.options or {}), source_type=source_type,
+                             stored=True)
     if "enabled" in fields and body.enabled is not None:
         reschedule = reschedule or body.enabled != schedule.enabled
         schedule.enabled = body.enabled
