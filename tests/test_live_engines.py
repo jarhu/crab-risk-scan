@@ -173,6 +173,19 @@ class LiveEngineTests(unittest.TestCase):
         self.assertEqual(hits, xml | loads)
         self.assertEqual(len(report["findings"]), len(hits))
 
+    def test_python_constant_salt(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "python_kdf", "opengrep", 1)
+        # hashlib (also aliased and imported by name), bcrypt and cryptography (also through module aliases),
+        # positional and keyword, bytes, str and .encode(), raw bytes and a parenthesized implicit
+        # concatenation. Generated, supplied, module-constant, subscripted, f-string and concatenated salts,
+        # literals passed as other keywords, bcrypt.gensalt(), checkpw and methods on other objects stay clean.
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        self.assertEqual(hits, {("crab-python-constant-salt", "kdf.py", line)
+                                for line in (19, 20, 21, 22, 26, 30, 31, 32, 33, 34, 35, 36, 37)})
+        self.assertEqual(len(report["findings"]), len(hits))
+        self.assertEqual({(f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
+                         {("review", "medium", ("CWE-760",))})
+
     def test_cookie_flag_rules(self):
         report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "cookie_flags", "opengrep", 1)
         hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}

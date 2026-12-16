@@ -217,6 +217,32 @@ rules:
       category: security
       cwe:
         - "CWE-502: Deserialization of Untrusted Data"
+  # A string or bytes literal, optionally followed by .encode(...), as the salt of a
+  # password hash or key derivation. The literal check reads the argument text, so
+  # names, module constants, f-strings and other expressions are not matched.
+  - id: crab-python-constant-salt
+    languages: [python]
+    severity: WARNING
+    message: A fixed salt lets one precomputed table cover every derived value. Generate a random salt for each value, such as os.urandom(16) or bcrypt.gensalt(), and store it with the result.
+    patterns:
+      - pattern-either:
+          - pattern: hashlib.pbkdf2_hmac($HASH, $PASSWORD, $SALT, ...)
+          - pattern: hashlib.pbkdf2_hmac(..., salt=$SALT, ...)
+          - pattern: hashlib.scrypt(..., salt=$SALT, ...)
+          - pattern: bcrypt.hashpw($PASSWORD, $SALT)
+          - pattern: bcrypt.hashpw(..., salt=$SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC($ALGORITHM, $LENGTH, $SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.pbkdf2.PBKDF2HMAC(..., salt=$SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.scrypt.Scrypt($SALT, ...)
+          - pattern: cryptography.hazmat.primitives.kdf.scrypt.Scrypt(..., salt=$SALT, ...)
+      - metavariable-regex:
+          metavariable: $SALT
+          regex: ^\(*(?:\s*[rRbBuU]{0,2}(?:"[^"\\]*(?:\\.[^"\\]*)*"|'[^'\\]*(?:\\.[^'\\]*)*'))+\s*\)*(?:\.encode\([^()]*\))?\)*$
+      - focus-metavariable: $SALT
+    metadata:
+      category: security
+      cwe:
+        - "CWE-760: Use of a One-Way Hash with a Predictable Salt"
   # Secure or HttpOnly turned off on a response cookie or in Django/Flask-style session settings.
   # The whole value must be False, written literally or through a constant Opengrep resolves.
   # A missing flag, a conditional expression or another expression that contains False is not reported.
