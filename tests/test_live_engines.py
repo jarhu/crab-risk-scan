@@ -159,6 +159,62 @@ class LiveEngineTests(unittest.TestCase):
         self.assertEqual(hits, url | path)
         self.assertEqual(len(report["findings"]), len(hits))
 
+    def test_python_parser_configuration_rules(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "python_parsers", "opengrep", 1)
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        # Each lxml parser factory with resolve_entities=True through module, alias, name and fully
+        # qualified imports, across lines and through a module constant. False, "internal", an
+        # omitted argument, a parameter and the standard-library parser stay clean.
+        xml = {("crab-python-xml-entities", "xml_entities.py", line) for line in (*range(12, 22), 25)}
+        # unsafe_load, unsafe_load_all and load_all with an unsafe loader from yaml, yaml.loader or
+        # yaml.cyaml, positionally or as Loader=. Safe and full loaders, a parameter loader and
+        # yaml.load (Bandit B506) stay clean.
+        loads = {("crab-python-yaml-unsafe-load", "yaml_load.py", line) for line in range(8, 18)}
+        self.assertEqual(hits, xml | loads)
+        self.assertEqual(len(report["findings"]), len(hits))
+
+    def test_python_constant_salt(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "python_kdf", "opengrep", 1)
+        # hashlib (also aliased and imported by name), bcrypt and cryptography (also through module aliases),
+        # positional and keyword, bytes, str and .encode(), raw bytes and a parenthesized implicit
+        # concatenation. Generated, supplied, module-constant, subscripted, f-string and concatenated salts,
+        # literals passed as other keywords, bcrypt.gensalt(), checkpw and methods on other objects stay clean.
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        self.assertEqual(hits, {("crab-python-constant-salt", "kdf.py", line)
+                                for line in (19, 20, 21, 22, 26, 30, 31, 32, 33, 34, 35, 36, 37)})
+        self.assertEqual(len(report["findings"]), len(hits))
+        self.assertEqual({(f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
+                         {("review", "medium", ("CWE-760",))})
+
+    def test_cookie_flag_rules(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "cookie_flags", "opengrep", 1)
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        # set_cookie with secure=False or httponly=False, one or both flags, across lines, through a module
+        # constant and on a Django response. Session settings as module and class attributes, annotated and
+        # through a resolved `not DEBUG`. Express options with false, quoted keys, spreads, a module constant
+        # and TypeScript `as const`. True, omitted, parameter and numeric flags, delete_cookie,
+        # set_signed_cookie, **options, other cookie settings, request-derived values, two-argument calls,
+        # a lowercase httponly key, clearCookie, Cookies.set, options in a variable and expressions that only
+        # contain False (conditionals, .get defaults, `or False`, `not False`, `!false`, `?? false`) stay clean.
+        secure, httponly = "crab-python-cookie-secure", "crab-python-cookie-httponly"
+        js_secure, js_httponly = "crab-js-cookie-secure", "crab-js-cookie-httponly"
+        expected = {
+            *((secure, "views.py", line) for line in (9, 11, 15, 18, 19)),
+            *((httponly, "views.py", line) for line in (10, 11, 16)),
+            *((secure, "settings.py", line) for line in (4, 7, 11)),
+            *((httponly, "settings.py", line) for line in (5, 12)),
+            *((js_secure, "server.js", line) for line in (7, 11, 14, 15)),
+            *((js_httponly, "server.js", line) for line in (8, 12)),
+            *((js_secure, "server.ts", line) for line in (4, 5)),
+            (js_httponly, "server.ts", 4),
+        }
+        self.assertEqual(hits, expected)
+        self.assertEqual(len(report["findings"]), len(hits))
+        self.assertEqual({(f["rule"], f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
+                         {(secure, "review", "medium", ("CWE-614",)), (js_secure, "review", "medium", ("CWE-614",)),
+                          (httponly, "review", "medium", ("CWE-1004",)),
+                          (js_httponly, "review", "medium", ("CWE-1004",))})
+
     def test_pinned_powershell_module_scans_a_clean_script(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
