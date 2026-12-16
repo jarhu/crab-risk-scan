@@ -766,6 +766,11 @@ class Files:
         return [p for p in self.paths if PurePosixPath(p).suffix.lower() in suffixes]
 
 
+# Names pinned Checkov 3.2.495 reads (checkov/common/util/dockerfile.py, DOCKERFILE_MASK). Containerfile, Dockerfile-*,
+# Dockerfile_* and other capitalizations get the native check only (#143).
+CHECKOV_DOCKERFILE = re.compile(r"^(?:.+\.)?[Dd]ockerfile(?:\..+)?$(?<!\.[Dd]ockerignore)")
+
+
 def inventory(root):
     files = Files(root=Path(root))
     for folder, dirs, names in os.walk(root):
@@ -781,7 +786,7 @@ def inventory(root):
             files.paths.append(rel)
             files.names.add(name)
             files.suffixes.add(PurePosixPath(name).suffix.lower())
-            if is_dockerfile(path):
+            if is_dockerfile(path) and CHECKOV_DOCKERFILE.fullmatch(name):
                 files.names.add("Dockerfile")
     return files
 

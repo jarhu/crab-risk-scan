@@ -100,6 +100,48 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertTrue(report["policy"]["passed"])
 
+    def test_dockerfile_name_variants(self):
+        # Issue #143: Containerfile and other spellings are Dockerfiles; foreign extensions keep their own check.
+        dockerfiles = ("Containerfile", "dockerfile", "Dockerfile-dev", "app.dockerfile", "Dockerfile_ci")
+        for name in dockerfiles:
+            (self.root / name).write_text("FROM base\nUSER root\n")
+        (self.root / "dockerfile.md").write_text("# notes\n")
+        (self.root / "Containerfile.dockerignore").write_text("*\n")
+        (self.root / "dockerfile_tool.py").write_text("import ssl\nssl._create_unverified_context()\n")
+        (self.root / "dockerfile.html").write_text('<form action="http://x">\n')
+        report = self.run_scan(1)
+        findings = {(f["path"], f["rule"]) for f in report["findings"]}
+        self.assertEqual({(f["path"], f["line"]) for f in report["findings"] if f["rule"] == "CRAB-CTR-001"},
+                         {(name, 2) for name in dockerfiles})
+        self.assertLessEqual({("dockerfile_tool.py", "CRAB-PY-001"), ("dockerfile.html", "CRAB-HTML-001")}, findings)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["files_scanned"], 7)
+        coverage = report["container_coverage"]["dockerfile"]
+        self.assertEqual((coverage["status"], coverage["targets"]), ("complete", 5))
+        self.assertIn("Containerfile", {s["path"] for t in report["image_targets"] for s in t["sources"]})
+        validate(report)
+
+    def test_lowercase_dockerfile_template_is_a_dockerfile(self):
+        # Issue #143: dockerfile.j2 moves from the Jinja check to the Dockerfile check, like Dockerfile.j2.
+        (self.root / "dockerfile.j2").write_text("FROM base\nUSER root\n")
+        report = self.run_scan(1)
+        self.assertEqual([(f["path"], f["rule"], f["line"]) for f in report["findings"]],
+                         [("dockerfile.j2", "CRAB-CTR-001", 2)])
+        self.assertEqual(report["parser_coverage"]["jinja"]["targets"], 0)
+        self.assertEqual(report["container_coverage"]["dockerfile"]["targets"], 1)
+
+    def test_containerfile_alone_does_not_select_checkov(self):
+        # Issue #143: pinned Checkov does not read Containerfile, so the dockerfile framework is not selected.
+        (self.root / "Containerfile").write_text("FROM base\nUSER root\n")
+        result = subprocess.run([sys.executable, "-m", "crab_risk_scan", "scan", str(self.root),
+                                 "--engines", "checkov"], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout[:2000])
+        report = json.loads(result.stdout)
+        self.assertEqual([(f["path"], f["rule"]) for f in report["findings"]], [("Containerfile", "CRAB-CTR-001")])
+        self.assertEqual([(i["producer"], i["status"], i["reason"]) for i in report["imports"]],
+                         [("checkov", "skipped", "not_applicable")])
+        self.assertEqual(report["errors"], [])
+
     def test_fail_on_threshold(self):
         (self.root / "Dockerfile").write_text("FROM base\nUSER root")
         self.assertEqual(len(self.run_scan(0, "--fail-on", "high")["findings"]), 1)
