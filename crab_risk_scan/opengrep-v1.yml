@@ -177,7 +177,7 @@ rules:
   - id: crab-python-cookie-secure
     languages: [python]
     severity: WARNING
-    message: This cookie can be sent over unencrypted HTTP. Set secure=True and SESSION_COOKIE_SECURE = True outside local development.
+    message: This cookie can be sent over unencrypted HTTP. Turn the Secure attribute on (secure=True, or SESSION_COOKIE_SECURE = True) outside local development.
     patterns:
       - pattern-either:
           - patterns:
@@ -194,7 +194,7 @@ rules:
   - id: crab-python-cookie-httponly
     languages: [python]
     severity: WARNING
-    message: Scripts in the page can read this cookie. Set httponly=True and SESSION_COOKIE_HTTPONLY = True unless client code must read it.
+    message: Scripts in the page can read this cookie. Turn the HttpOnly attribute on (httponly=True, or SESSION_COOKIE_HTTPONLY = True) unless client code must read it.
     patterns:
       - pattern-either:
           - patterns:
