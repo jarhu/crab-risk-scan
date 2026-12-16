@@ -174,6 +174,8 @@ History streams are keyed by branch, so the first job scan of a checkout on a br
 
 With a project `default_branch`, a job scan of a checkout on another branch no longer counts toward posture. Because job scans now carry revisions, a scan of a checkout moved back to an older commit replays at that commit's first scan in history instead of becoming the newest state; repeated scans of an unchanged HEAD still advance it.
 
+Git jobs and schedules now reject `options.revision` and `options.branch` with 422 (#313). The worker ignored them on git jobs, which take the revision from the checkout and the branch from `source.ref`. Git schedules stored with the labels keep running, and their jobs leave the labels out. Tagged releases before 0.4.0 never accepted the labels, so no migration is needed. If v0.4.0 is tagged from `release/v0.4.0`, which contains #276, without this change, this paragraph must become a migration note.
+
 ### Upgrading to retention and scan deletion
 
 The server database moves to schema 5 on first start (#112). It adds `schedules.skipped_runs` and `schedules.last_skipped_at`, `history_streams.truncated` and `history_streams.applied_run`, `finding_history.owners`, filled from the first finding with the row's fingerprint in its last-seen scan, the `history_revisions` and `history_coverage` tables and the `ix_scans_project_branch` index. On SQLite it also adds `crab_sequences`, seeded with the highest scan and job ids. Stop every older API instance before starting this release: a release with schema 4 refuses to start on a schema-5 database.

@@ -537,7 +537,7 @@ def create_job(key: str, body: JobBody, request: Request, db=Depends(get_db),
     project = load_project(db, principal, key, "maintainer")
     source = service.validate_source(body.source, settings, scan_path=project.scan_path,
                                      confined=not principal.is_admin)
-    options = service.validate_options(body.options)
+    options = service.validate_options(body.options, source_type=source["type"])
     service.check_queue_capacity(db, project.id)
     source = service.queued_source(source, admin_source=principal.is_admin, scan_path=project.scan_path)
     job = service.new_job(project.id, source, options, settings)
@@ -579,7 +579,8 @@ def create_schedule(key: str, body: ScheduleCreate, request: Request, db=Depends
                                      confined=not principal.is_admin)
     service.check_schedule_capacity(db, project.id)
     schedule = Schedule(project_id=project.id, cron=cron.text, source=source, admin_source=principal.is_admin,
-                        options=service.validate_options(body.options), enabled=body.enabled,
+                        options=service.validate_options(body.options, source_type=source["type"]),
+                        enabled=body.enabled,
                         next_run_at=cron.next_after(utcnow()) if body.enabled else None)
     db.add(schedule)
     db.commit()
@@ -611,12 +612,20 @@ def update_schedule(schedule_id: int, body: SchedulePatch, request: Request, db=
         reschedule = True
     # An echoed source keeps its owner's scope; only a real change is validated under the
     # caller's role, and the caller then owns it.
-    if "source" in fields and body.source is not None and not service.same_source(body.source, schedule.source):
+    source_changed = ("source" in fields and body.source is not None
+                      and not service.same_source(body.source, schedule.source))
+    if source_changed:
         schedule.source = service.validate_source(body.source, settings, scan_path=project.scan_path,
                                                   confined=not principal.is_admin)
         schedule.admin_source = principal.is_admin
+    # Options are checked against the effective source. Stored options are checked only when the
+    # source changes, so a legacy git schedule with labels can still be enabled, disabled or
+    # rescheduled. A rejected request is not committed.
+    source_type = schedule.source.get("type") if isinstance(schedule.source, dict) else None
     if "options" in fields:
-        schedule.options = service.validate_options(body.options)
+        schedule.options = service.validate_options(body.options, source_type=source_type)
+    elif source_changed:
+        service.check_labels(schedule.options or {}, source_type=source_type, stored=True)
     if "enabled" in fields and body.enabled is not None:
         reschedule = reschedule or body.enabled != schedule.enabled
         schedule.enabled = body.enabled
