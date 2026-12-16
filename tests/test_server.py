@@ -3,6 +3,7 @@ import copy
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
@@ -674,6 +676,29 @@ class FindingTests(ServerCase):
         result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
         self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([root], []))
 
+    def test_compare_keeps_a_python_fix_unverified_while_the_head_has_unparsed_python(self):
+        # Issue #142: a .py file the scanner could not parse may still hold CRAB-PY-001.
+        python = fingerprint("CRAB-PY-001")
+        base_id = self.upload()["id"]
+        skipped = {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]}
+
+        def head(**python_scope):
+            document = fixture()
+            document["findings"] = [f for f in document["findings"] if f["fingerprint"] != python]
+            document["parser_coverage"] = {"sql": skipped, "mojo": skipped, "jinja": skipped}
+            if python_scope:
+                document["parser_coverage"]["python"] = python_scope
+            return document
+
+        partial = self.upload(report=head(status="partial", targets=2, findings=0, reasons=["SyntaxError"]))
+        self.assertIs(partial["coverage_complete"], False)
+        self.assertIs(self.ok("GET", f"/scans/{partial['id']}")["coverage_complete"], False)
+        result = self.ok("GET", f"/scans/{partial['id']}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["unverified"]], result["fixed"]), ([python], []))
+        complete = self.upload(report=head())["id"]
+        result = self.ok("GET", f"/scans/{complete}/compare?base={base_id}")
+        self.assertEqual(([f["fingerprint"] for f in result["fixed"]], result["unverified"]), ([python], []))
+
     def test_compare_requires_the_same_target_and_repository(self):
         base_id = self.upload()["id"]
         count = len(fixture()["findings"])
@@ -817,6 +842,69 @@ class FindingTests(ServerCase):
         self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format=pdf").status_code, 422)
         self.assertEqual(self.call("GET", f"/scans/{self.scan}/report?format=docx&template=../x.docx").status_code, 422)
 
+    def test_report_downloads_label_the_policy_as_recorded_at_scan_time(self):
+        # #139: the stored gate result sits beside the current counts, labelled. #277: Generated is the scan time.
+        from crab_risk_scan.reports import summary
+
+        scanned_at = "2026-01-02T03:04:05Z"
+        uploaded = fixture()
+        response = self.client.post("/api/v1/projects/demo/scans", json={"report": uploaded},
+                                    headers={"Authorization": f"Bearer {self.admin}", "X-Crab-Scanned-At": scanned_at})
+        self.assertEqual(response.status_code, 201, response.text)
+        scan = response.json()["id"]
+        secret = fingerprint("aws-access-token")
+        self.ok("PUT", f"/projects/demo/exceptions/{secret}", json={"status": "false_positive", "reason": "Test"})
+
+        current = self.call("GET", f"/scans/{scan}/report?format=json").json()
+        self.assertEqual(current["policy"], uploaded["policy"])
+        self.assertEqual(self.ok("GET", f"/scans/{scan}")["policy"], uploaded["policy"])
+        counts = summary.counts(current)
+        self.assertNotEqual(counts["suppressed"], uploaded["policy"]["suppressed"])
+        note = summary.scan_time_note(counts)
+        self.assertIn(f"counts {counts['total']} open and {counts['suppressed']} suppressed.", note)
+
+        def download(fmt, template=None):
+            query = f"format={fmt}" + (f"&template={template}" if template else "")
+            response = self.call("GET", f"/scans/{scan}/report?{query}")
+            self.assertEqual(response.status_code, 200, response.text[:200])
+            return response
+
+        technical = download("markdown").text
+        self.assertIn(f"| Generated | {scanned_at} |", technical)
+        self.assertIn(f"Actionable findings: {uploaded['policy']['actionable']}. "
+                      f"Suppressed: {uploaded['policy']['suppressed']}.", technical)
+        self.assertIn(f">\n> {note}\n", technical)
+        self.assertIn(f"| **Total open** | **{counts['total']}** |", technical)
+        self.assertIn(f"| Suppressed | {counts['suppressed']} |", technical)
+        self.assertIn(summary.SCAN_TIME_LISTS, technical)
+        executive = download("markdown", "executive").text
+        self.assertIn(f"generated {scanned_at}.", executive)
+        self.assertIn(f">\n> {note}\n", executive)
+        self.assertIn(f"| Suppressed by exception | {counts['suppressed']} |", executive)
+        for template in ("technical", "executive"):
+            page = download("html", template).text
+            data = json.loads(re.search(r'id="crab-data">(.*?)</script>', page, re.S).group(1))
+            self.assertEqual(data["policy"]["note"], note)
+            self.assertEqual(data["policy"]["actionable"], uploaded["policy"]["actionable"])
+        self.assertIn(scanned_at, page)
+        self.assertEqual(download("vex").json()["metadata"]["timestamp"], scanned_at)
+        sarif = download("sarif").json()
+        self.assertNotIn("scan time", json.dumps(sarif))
+        try:
+            import docx
+        except ImportError:
+            self.skipTest("python-docx is not installed")
+        for template in ("technical", "executive"):
+            data = download("docx", template).content
+            document = docx.Document(io.BytesIO(data))
+            text = "\n".join([p.text for p in document.paragraphs]
+                             + [cell.text for table in document.tables for row in table.rows for cell in row.cells])
+            self.assertIn(note, text)
+            self.assertIn("Actionable findings at scan time", text)
+            self.assertEqual(document.core_properties.created.isoformat()[:19], scanned_at[:19])
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                self.assertEqual({info.date_time for info in archive.infolist()}, {(2026, 1, 2, 3, 4, 4)})
+
 
 class JobTests(ServerCase):
     settings_overrides = {"git_hosts": (("example.com", None),)}
@@ -890,6 +978,54 @@ class JobTests(ServerCase):
         workers = self.ok("GET", "/workers")
         self.assertEqual([(w["name"], w["active"], w["current_job"]) for w in workers["items"]],
                          [("w1", True, None), ("w2", True, None)])
+
+    def test_job_shows_status_and_error_count_of_its_scan(self):
+        # #140: a job succeeds whenever the worker returns a report, even when engines failed.
+        from crab_risk_scan.server.db import Scan
+        queued = self.job()
+        self.assertEqual((queued["scan_status"], queued["scan_errors"]), (None, None))
+        self.claim()
+        report = fixture()
+        report["errors"] = [{"reason": "database_missing", "producer": "trivy"},
+                            {"reason": "database_missing", "producer": "osv-scanner"}]
+        scan_id = self.ok("POST", f"/jobs/{queued['id']}/complete", self.worker,
+                          json={"report": report, "worker": "w1"})["scan_id"]
+        clean = self.job()
+        self.claim()
+        self.ok("POST", f"/jobs/{clean['id']}/complete", self.worker, json={"report": fixture(), "worker": "w1"})
+        waiting = self.job()
+        fields = lambda item: (item["status"], item["scan_status"], item["scan_errors"], item["error"])
+        expected = {queued["id"]: ("succeeded", "incomplete", 2, None), clean["id"]: ("succeeded", "failed", 0, None),
+                    waiting["id"]: ("queued", None, None, None)}
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), expected[queued["id"]])
+        for route in ("/jobs", "/projects/demo/jobs"):
+            self.assertEqual({item["id"]: fields(item) for item in self.ok("GET", route)["items"]}, expected, route)
+        with self.app.state.sessions() as db:
+            db.execute(update(Scan).where(Scan.id == scan_id).values(coverage=None, stream_id=None))
+            db.commit()
+        # A pending scan has no stored error list yet; its status still says incomplete.
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), ("succeeded", "incomplete", None, None))
+        self.ok("DELETE", f"/scans/{scan_id}", status=204)
+        self.assertEqual(fields(self.ok("GET", f"/jobs/{queued['id']}")), ("succeeded", None, None, None))
+
+    def test_job_list_loads_scans_in_one_query(self):
+        from sqlalchemy import event
+        for _ in range(3):
+            job = self.job()
+            self.claim()
+            self.ok("POST", f"/jobs/{job['id']}/complete", self.worker, json={"report": fixture(), "worker": "w1"})
+        statements = []
+        def capture(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement.lower())
+        event.listen(self.app.state.engine, "before_cursor_execute", capture)
+        try:
+            for route in ("/jobs", "/projects/demo/jobs"):
+                del statements[:]
+                self.assertEqual([item["scan_errors"] for item in self.ok("GET", route)["items"]], [0, 0, 0])
+                self.assertEqual(sum("from scans" in sql for sql in statements), 1, route)
+                self.assertFalse(any("report_gz" in sql for sql in statements), route)
+        finally:
+            event.remove(self.app.state.engine, "before_cursor_execute", capture)
 
     def test_expiry_and_reassignment_to_same_worker_reject_old_claim(self):
         job = self.job()

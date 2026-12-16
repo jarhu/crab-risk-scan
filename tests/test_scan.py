@@ -100,18 +100,67 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(report["findings"], [])
         self.assertTrue(report["policy"]["passed"])
 
+    def test_dockerfile_name_variants(self):
+        # Issue #143: Containerfile and other spellings are Dockerfiles; foreign extensions keep their own check.
+        dockerfiles = ("Containerfile", "dockerfile", "Dockerfile-dev", "app.dockerfile", "Dockerfile_ci")
+        for name in dockerfiles:
+            (self.root / name).write_text("FROM base\nUSER root\n")
+        (self.root / "dockerfile.md").write_text("# notes\n")
+        (self.root / "Containerfile.dockerignore").write_text("*\n")
+        (self.root / "dockerfile_tool.py").write_text("import ssl\nssl._create_unverified_context()\n")
+        (self.root / "dockerfile.html").write_text('<form action="http://x">\n')
+        report = self.run_scan(1)
+        findings = {(f["path"], f["rule"]) for f in report["findings"]}
+        self.assertEqual({(f["path"], f["line"]) for f in report["findings"] if f["rule"] == "CRAB-CTR-001"},
+                         {(name, 2) for name in dockerfiles})
+        self.assertLessEqual({("dockerfile_tool.py", "CRAB-PY-001"), ("dockerfile.html", "CRAB-HTML-001")}, findings)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["files_scanned"], 7)
+        coverage = report["container_coverage"]["dockerfile"]
+        self.assertEqual((coverage["status"], coverage["targets"]), ("complete", 5))
+        self.assertIn("Containerfile", {s["path"] for t in report["image_targets"] for s in t["sources"]})
+        validate(report)
+
+    def test_lowercase_dockerfile_template_is_a_dockerfile(self):
+        # Issue #143: dockerfile.j2 moves from the Jinja check to the Dockerfile check, like Dockerfile.j2.
+        (self.root / "dockerfile.j2").write_text("FROM base\nUSER root\n")
+        report = self.run_scan(1)
+        self.assertEqual([(f["path"], f["rule"], f["line"]) for f in report["findings"]],
+                         [("dockerfile.j2", "CRAB-CTR-001", 2)])
+        self.assertEqual(report["parser_coverage"]["jinja"]["targets"], 0)
+        self.assertEqual(report["container_coverage"]["dockerfile"]["targets"], 1)
+
+    def test_containerfile_alone_does_not_select_checkov(self):
+        # Issue #143: pinned Checkov does not read Containerfile, so the dockerfile framework is not selected.
+        (self.root / "Containerfile").write_text("FROM base\nUSER root\n")
+        result = subprocess.run([sys.executable, "-m", "crab_risk_scan", "scan", str(self.root),
+                                 "--engines", "checkov"], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 1, result.stderr + result.stdout[:2000])
+        report = json.loads(result.stdout)
+        self.assertEqual([(f["path"], f["rule"]) for f in report["findings"]], [("Containerfile", "CRAB-CTR-001")])
+        self.assertEqual([(i["producer"], i["status"], i["reason"]) for i in report["imports"]],
+                         [("checkov", "skipped", "not_applicable")])
+        self.assertEqual(report["errors"], [])
+
     def test_fail_on_threshold(self):
         (self.root / "Dockerfile").write_text("FROM base\nUSER root")
         self.assertEqual(len(self.run_scan(0, "--fail-on", "high")["findings"]), 1)
         self.assertEqual(len(self.run_scan(1, "--fail-on", "medium")["findings"]), 1)
 
     def test_incomplete_takes_priority(self):
+        from crab_risk_scan import pipeline
+
         (self.root / "bad.py").write_bytes(b"\xff")
+        # A ValueError subclass never takes a detail from the literal table.
+        self.assertEqual(pipeline.scan(self.root, strict=True)["errors"],
+                         [{"path": "bad.py", "reason": "UnicodeDecodeError"}])
+        (self.root / "big.py").write_bytes(b" " * (1024 * 1024 + 1))
         (self.root / "Dockerfile").write_text("FROM base\nUSER root:root")
         report = self.run_scan(2)
+        validate(report)
         self.assertEqual(len(report["findings"]), 1)
-        # A ValueError subclass never takes a detail from the literal table.
-        self.assertEqual(report["errors"], [{"path": "bad.py", "reason": "UnicodeDecodeError"}])
+        self.assertEqual(report["errors"], [{"path": "big.py", "reason": "size_limit"}])
+        self.assertEqual(report["parser_coverage"]["python"]["reasons"], ["UnicodeDecodeError", "size_limit"])
 
     def run_without_parsers(self, status, *extra, modules=("sqlfluff", "tree_sitter", "jinja2")):
         # Simulate a default install: optional parser modules cannot be found or imported.
@@ -387,17 +436,24 @@ class ScanTests(unittest.TestCase):
         (self.root / "large.py").write_bytes(b" " * (1024 * 1024 + 1))
         (self.root / "broken.py").write_text("if (")
         report = self.run_scan(2)
-        self.assertEqual([e["reason"] for e in report["errors"]], ["SyntaxError.line-1", "size_limit"])
+        self.assertEqual([e["reason"] for e in report["errors"]], ["size_limit"])
+        self.assertEqual(report["parser_coverage"]["python"]["reasons"], ["SyntaxError", "size_limit"])
 
     def test_parser_error_reasons_never_carry_source_text(self):
         import re
 
         from crab_risk_scan.pipeline import parser_error
 
+        from crab_risk_scan import pipeline
+
         (self.root / "broken.py").write_text("x = 1\n\nif private_canary(:\n")
-        report = self.run_scan(2)
-        self.assertEqual(report["errors"], [{"path": "broken.py", "reason": "SyntaxError.line-3"}])
+        report = self.run_scan(0)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["parser_coverage"]["python"]["reasons"], ["SyntaxError"])
         self.assertNotIn("private_canary", json.dumps(report))
+        strict = pipeline.scan(self.root, strict=True)
+        self.assertEqual(strict["errors"], [{"path": "broken.py", "reason": "SyntaxError.line-3"}])
+        self.assertNotIn("private_canary", json.dumps(strict))
         syntax = SyntaxError("private_canary", ("private_canary.py", 4, 1, "private_canary", 4, 2))
         bad_lines = [SyntaxError("private_canary", ("f", line, 1, "t")) for line in (0, -1, True, "7", None)]
         missing = ModuleNotFoundError("private_canary", name="sqlfluff.core")
@@ -405,6 +461,8 @@ class ScanTests(unittest.TestCase):
                  ValueError("SQL parser error"): "ValueError",  # SQL reports partial coverage, not raises.
                  ValueError("Mojo syntax unsupported"): "ValueError.mojo_syntax_unsupported",
                  ImportError("Mojo grammar required"): "ImportError.mojo_grammar_required",
+                 ValueError("PowerShell encoding unsupported"): "ValueError.powershell_encoding_unsupported",
+                 ValueError("PowerShell nesting limit"): "ValueError.powershell_nesting_limit",
                  missing: "ModuleNotFoundError.missing_optional_parser",
                  ImportError("private_canary", name="jinja2"): "ImportError.missing_optional_parser",
                  ImportError("private_canary", name="yaml"): "ImportError",
@@ -413,7 +471,7 @@ class ScanTests(unittest.TestCase):
                  json.JSONDecodeError("SQL parser error", "private_canary", 0): "JSONDecodeError",
                  ValueError("SQL parser error", "private_canary"): "ValueError",
                  ValueError(["private_canary"]): "ValueError", ValueError("private_canary"): "ValueError",
-                 RecursionError("private_canary"): "RecursionError"}
+                 RecursionError("private_canary"): "RecursionError", MemoryError("private_canary"): "MemoryError"}
         for exc, reason in cases.items():
             self.assertEqual(parser_error(exc), reason)
             self.assertRegex(reason, re.compile(r"^[\w@.+:/~^!-]{1,256}$", re.ASCII))
@@ -474,3 +532,131 @@ class ScanTests(unittest.TestCase):
         report = self.run_scan(0)
         self.assertEqual(report["target"], self.root.name)
         self.assertNotIn(str(self.root.parent), json.dumps(report))
+
+    def unparsed_python(self):
+        # Issue #142: Python 2 next to a finding and a clean Dockerfile.
+        (self.root / "legacy.py").write_text('print "private_canary"\n')
+        (self.root / "client.py").write_text("import ssl\nssl._create_unverified_context()\n")
+        (self.root / "Dockerfile").write_text("FROM base\nUSER app\n")
+
+    def test_unparsed_python_is_partial_coverage(self):
+        from crab_risk_scan import report_schema
+        from crab_risk_scan.reports import render, sarif, summary
+
+        self.unparsed_python()
+        result = subprocess.run([sys.executable, "-m", "crab_risk_scan", "scan", str(self.root), "--engines", "none"],
+                                capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertNotIn("private_canary", result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        report_schema.validate(report)
+        validate(report)
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["parser_coverage"]["python"],
+                         {"status": "partial", "targets": 2, "findings": 1, "reasons": ["SyntaxError"]})
+        self.assertEqual(report["files_scanned"], 2)
+        self.assertEqual([(f["path"], f["rule"]) for f in report["findings"]], [("client.py", "CRAB-PY-001")])
+        for fmt in ("sarif", "markdown"):
+            self.assertNotIn("private_canary", render(report, fmt).decode())
+        self.assertFalse(summary.posture(report)["coverage_complete"])
+        self.assertEqual([n["message"]["text"] for n in sarif.notifications(report)],
+                         ["crab/python partial: SyntaxError"])
+        # Closest clean case: every .py file parses, so the report has no Python scope.
+        (self.root / "legacy.py").unlink()
+        clean = self.run_scan(1)
+        self.assertNotIn("python", clean["parser_coverage"])
+        self.assertEqual(len(clean["findings"]), 1)
+
+    def test_unparsed_python_is_an_error_when_strict(self):
+        from crab_risk_scan import pipeline
+
+        self.unparsed_python()
+        local = pipeline.scan(self.root, strict=True)
+        self.assertEqual(local["errors"], [{"path": "legacy.py", "reason": "SyntaxError.line-1"}])
+        self.assertEqual(local["parser_coverage"]["python"]["reasons"], ["SyntaxError"])
+        self.assertEqual(local["parser_coverage"]["python"]["status"], "partial")
+        # Missing engines also exit 2 here, so look for the file's own error.
+        report = self.run_scan(2, "--engines", "all", "--engine-path", f"bandit={sys.executable}")
+        self.assertIn({"path": "legacy.py", "reason": "SyntaxError.line-1"}, report["errors"])
+        self.assertNotIn("private_canary", json.dumps(report))
+
+    def test_python_encoding_matrix(self):
+        from crab_risk_scan import pipeline
+
+        call = b"import ssl\nssl._create_unverified_context()\n"
+        partial = {
+            "undeclared_latin1": (b"# caf\xe9\n" + call, {"UnicodeDecodeError"}),
+            "unknown_cookie": (b"# coding: SYNTHETIC_CANARY\n" + call, {"SyntaxError"}),
+            "utf16_cookie": (b"# coding: utf-16\n" + call, {"SyntaxError"}),
+            # A BOM line is not taken as a declaration (the file is read as UTF-8), so latin-1 bytes fail to decode.
+            "bom_latin1_cookie_non_ascii": (b"\xef\xbb\xbf# coding: latin-1\n# caf\xe9\n" + call, {"UnicodeDecodeError"}),
+            "nul_byte": (b"x = 1\x00\n" + call, {"SyntaxError", "ValueError"}),
+            "tab_error": (b"if True:\n        x = 1\n\tx = 2\n" + call, {"TabError"}),
+            "nested_brackets": (b"x = " + b"(" * 201 + b"1" + b")" * 201 + b"\n" + call, {"SyntaxError"}),
+        }
+        for name, (content, reasons) in partial.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "app.py").write_bytes(content)
+                result = pipeline.scan(Path(tmp))
+                self.assertEqual(result["errors"], [])
+                self.assertEqual(result["findings"], [])
+                scope = result["parser_coverage"]["python"]
+                self.assertEqual((scope["status"], scope["targets"], scope["findings"]), ("partial", 1, 0))
+                self.assertEqual(len(scope["reasons"]), 1)
+                self.assertIn(scope["reasons"][0], reasons)
+                self.assertNotIn("SYNTHETIC_CANARY", str(result))
+        found = {
+            "latin1_cookie_after_shebang": b"#!/usr/bin/env python\n# -*- coding: latin-1 -*-\n# caf\xe9\n" + call,
+            "cr_line_ends": b"# coding: latin-1\r# caf\xe9\rimport ssl\rssl._create_unverified_context()\r",
+            "bom_utf8_cookie": b"\xef\xbb\xbf# coding: utf-8\n" + call,
+            "bom_latin1_cookie_ascii": b"\xef\xbb\xbf# coding: latin-1\n" + call,
+        }
+        for name, content in found.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / "app.py").write_bytes(content)
+                result = pipeline.scan(Path(tmp))
+                self.assertEqual(result["errors"], [])
+                self.assertEqual([f["rule"] for f in result["findings"]], ["CRAB-PY-001"])
+                self.assertNotIn("python", result["parser_coverage"])
+
+    def test_python_nesting_beyond_the_parser_is_an_error(self):
+        # "Parser stack overflowed" is a MemoryError (RecursionError on some versions): no traceback, exit 2.
+        (self.root / "deep.py").write_text("x = " + "-" * 100000 + "1\n")
+        result = subprocess.run([sys.executable, "-m", "crab_risk_scan", "scan", str(self.root), "--engines", "none"],
+                                capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(result.returncode, 2, result.stderr[-2000:])
+        self.assertNotIn("Traceback", result.stderr)
+        report = json.loads(result.stdout)
+        [error] = report["errors"]
+        self.assertEqual(error["path"], "deep.py")
+        self.assertIn(error["reason"], {"MemoryError", "RecursionError"})
+        self.assertEqual(report["parser_coverage"]["python"]["reasons"], [error["reason"]])
+
+    def test_unparsed_python_cannot_verify_a_python_fix(self):
+        from crab_risk_scan import report_schema
+        from crab_risk_scan.reports import summary
+
+        repo = ("--repository", "https://example.invalid/repo")
+        (self.root / "Dockerfile").write_text("FROM base\nUSER root\n")
+        (self.root / "client.py").write_text("import ssl\nssl._create_unverified_context()\n")
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        base_path, head_path = Path(outside.name) / "base.json", Path(outside.name) / "head.json"
+        base_path.write_text(json.dumps(self.run_scan(1, *repo)))
+        (self.root / "Dockerfile").write_text("FROM base\nUSER app\n")
+        (self.root / "client.py").write_text("import ssl\nssl.create_default_context()\n")
+        (self.root / "legacy.py").write_text('print "private_canary"\n')
+        head = self.run_scan(0, *repo, "--new-since", str(base_path))
+        report_schema.validate(head)
+        self.assertEqual(head["errors"], [])
+        self.assertFalse(summary.posture(head)["coverage_complete"])
+        comparison = head["comparison"]
+        self.assertEqual(([f["rule"] for f in comparison["fixed"]], [f["rule"] for f in comparison["unverified"]]),
+                         (["CRAB-CTR-001"], ["CRAB-PY-001"]))
+        head_path.write_text(json.dumps(head))
+        gate = subprocess.run([sys.executable, "-m", "crab_risk_scan", "gate", str(head_path), "--new-since",
+                               str(base_path)], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(gate.returncode, 0, gate.stderr)
+        (self.root / "legacy.py").unlink()
+        fixed = self.run_scan(0, *repo, "--new-since", str(base_path))["comparison"]["fixed"]
+        self.assertEqual(sorted(f["rule"] for f in fixed), ["CRAB-CTR-001", "CRAB-PY-001"])

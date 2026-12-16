@@ -138,7 +138,7 @@ crab-risk-scan worker --server https://crab.example.com \
 
 The worker reads its token from the `CRAB_WORKER_TOKEN` environment variable, which keeps it out of process listings; `--token` exists but exposes the token on the command line. The startup line names only the server's scheme, host and port, never the path or query of `--server`.
 
-A successful job means the report was delivered. Check the last line of the job log for scan completeness, finding and error counts, and the scanner exit status.
+A successful job means the report was delivered. The job's `scan_status` and `scan_errors` ([API reference](api.md#jobs-and-workers)) and the Jobs view show whether that scan is incomplete and how many errors it has; the last line of the job log adds the finding count and the scanner exit status.
 
 Set `CRAB_CACHE_DIR` in the worker process to the trusted, prepared Trivy and OSV database cache outside all checkouts. There is no `worker --cache-dir` flag. For credential triage, the worker also needs `CRAB_CREDENTIAL_KEY`, described below. Neither setting on the API process changes a separate worker container’s environment.
 
@@ -184,9 +184,9 @@ Each run checks the stored source and options again. Job and schedule options ac
 
 ## Triage and reports
 
-Credential exceptions apply only to findings with [keyed source evidence](integrations.md#credential-identity). Saving an exception answers 422 when stored findings of the project carry its fingerprint and all of them are tracking-only credentials ([exceptions](api.md#exceptions)). If a project key is lost or rotated, review both occurrences: comparison and history can mislabel a still-present credential as fixed/resolved ([#195](https://github.com/jarhu/crab-risk-scan/issues/195)).
+Credential exceptions apply only to findings with [keyed source evidence](integrations.md#credential-identity). Saving an exception answers 422 when stored findings of the project carry its fingerprint and all of them are tracking-only credentials ([exceptions](api.md#exceptions)). If a project key is lost or rotated, comparison and history list earlier credential occurrences as unverified while the producer still reports credentials; review both occurrences.
 
-Exceptions are stored per project and per fingerprint. A project exception overrides the exception embedded in an uploaded report for the same fingerprint. Embedded exceptions without a project counterpart still apply. Expired exceptions (on or after `expires`) never suppress. Summary counts, findings, dashboards and report downloads use the current exceptions. The stored `policy` section and scan status record the gate result at scan time. Re-gate in CI with the exported exceptions file:
+Exceptions are stored per project and per fingerprint. A project exception overrides the exception embedded in an uploaded report for the same fingerprint. Embedded exceptions without a project counterpart still apply. Expired exceptions (on or after `expires`) never suppress. Summary counts, findings, dashboards and report downloads use the current exceptions. The stored `policy` section and scan status record the gate result at scan time. Markdown, HTML and DOCX downloads label that result, its expired and stale exception lists and, in Markdown and HTML, any profile results as recorded at scan time, with a note giving the current open and suppressed counts beside it. JSON and SARIF downloads carry the stored result unchanged. Re-gate in CI with the exported exceptions file:
 
 ```sh
 curl -H "Authorization: Bearer $CRAB_TOKEN" -o crab-exceptions.json \
