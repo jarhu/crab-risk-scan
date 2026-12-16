@@ -364,6 +364,14 @@ class CliTests(unittest.TestCase):
         self.assertEqual(report["container_coverage"]["dockerfile-build"],
                          {"status": "skipped", "targets": 0, "findings": 0, "reasons": ["not_applicable"]})
 
+    def test_containerfile_is_checked(self):
+        # Issue #143: --dockerfile-build-checks reads the same names as the native Dockerfile scope.
+        (self.root / "Containerfile").write_text("FROM base\nARG API_TOKEN\nUSER 10001\n")
+        report = self.scan(1, FLAG, env=env_without_key())
+        self.assertEqual([(f["path"], f["rule"], f["line"]) for f in report["findings"]],
+                         [("Containerfile", "CRAB-BUILD-001", 2)])
+        self.assertEqual(report["container_coverage"]["dockerfile-build"]["targets"], 1)
+
     def test_opt_in_default_unchanged(self):
         self.use("failing")
         report = self.scan(0)

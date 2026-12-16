@@ -108,8 +108,10 @@ class ArchitectureTests(unittest.TestCase):
         exceptions = self.save("exceptions.json", {"version": 2, "exceptions": [
             {"fingerprint": f["fingerprint"], "status": "accepted", "reason": "Reviewed fixture",
              "reviewer": "security-team", "ticket": "SEC-1"} for f in first["findings"]]})
-        self.assertEqual(self.collect(0, "--bandit", bandit(2), "--exceptions", exceptions)["policy"]["suppressed"],
-                         3)
+        accepted = self.collect(0, "--bandit", bandit(2), "--exceptions", exceptions)
+        self.assertEqual(sum(f["suppressed"] for f in accepted["findings"]), 3)
+        # The TLS pair crab/CRAB-PY-001 and bandit/B323 is one correlation group: the policy counts two groups.
+        self.assertEqual(accepted["policy"]["suppressed"], 2)
         (self.root / "client.py").write_text("# inserted comment\n\n" + source)
         (self.root / "Dockerfile").write_text("# syntax=docker/dockerfile:1\nFROM scratch\nUSER root\n")
         moved = self.collect(0, "--bandit", bandit(4), "--exceptions", exceptions)

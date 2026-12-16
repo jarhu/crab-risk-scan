@@ -514,7 +514,12 @@ class HtmlTests(unittest.TestCase):
         expected = [index[finding["fingerprint"]] for finding in summary.top_risks(report)]
         self.assertNotEqual(expected, sorted(expected))
         self.assertEqual(data["top"], expected)
-        self.assertEqual([data["findings"][i]["riskRank"] for i in data["top"]], list(range(len(expected))))
+        # Priority rows are group leads; every open observation keeps its own risk rank for the findings table.
+        ranks = [data["findings"][i]["riskRank"] for i in data["top"]]
+        self.assertEqual(ranks, sorted(ranks))
+        ranked = [index[finding["fingerprint"]] for finding in summary.ranked_findings(report)]
+        self.assertEqual([data["findings"][i]["riskRank"] for i in ranked], list(range(len(ranked))))
+        self.assertLess(len(expected), len(ranked))
         self.assertTrue(data["exceptions"])
         for row in data["exceptions"]:
             label = summary.EXCEPTION_LABELS.get(row["status"], row["status"])
@@ -589,6 +594,7 @@ class CsvTests(unittest.TestCase):
         rows = list(csv.DictReader(io.StringIO(reports.render(report, "csv").decode("utf-8"))))
         self.assertEqual(len(rows), len(report["findings"]))
         self.assertEqual(list(rows[0]), list(reports.csv_report.COLUMNS))
+        self.assertEqual(reports.csv_report.COLUMNS[-3:], ("fingerprint", "group", "group_primary"))
         hostile = next(r for r in rows if r["fingerprint"] == finding["fingerprint"])
         self.assertEqual(hostile["rule"], "'=HYPERLINK(\"http://x\")")
         self.assertEqual(hostile["path"], "'+cmd.go")
@@ -828,8 +834,9 @@ class SummaryTests(unittest.TestCase):
     def test_counts_policy_and_ordering(self):
         report = load()
         model = summary.build(report)
+        # The TLS pair crab/CRAB-PY-001 and bandit/B323 is one correlation group and counts once.
         self.assertEqual(model["counts"]["severity"],
-                         {"critical": 3, "high": 3, "medium": 3, "low": 0, "info": 0, "unknown": 1})
+                         {"critical": 3, "high": 3, "medium": 2, "low": 0, "info": 0, "unknown": 1})
         self.assertEqual(model["counts"]["suppressed"], 2)
         self.assertEqual(model["policy"]["status"], "failed")
         self.assertEqual([f["rule"] for f in model["top"][:3]], ["CVE-2099-0001", "MAL-2026-1234",
