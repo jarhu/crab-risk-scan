@@ -15,21 +15,16 @@ interface ScheduleValues {
   carried: Record<string, unknown>;
 }
 
-const FORM_OPTION_KEYS: ReadonlySet<string> = new Set(["engines", "sbom", "fail_on"]);
-
-/** The stored options a save carries through for a source of `sourceType`: every key the form does
- * not edit, unknown keys included, minus the labels the API rejects on schedules. That is
- * `revision` on every source and `branch` on git sources; runs leave both out anyway. */
-export function carriedOptions(options: Record<string, unknown> | JobOptions | null | undefined, sourceType: JobSource["type"]): Record<string, unknown> {
-  const carried: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(options ?? {})) {
-    if (FORM_OPTION_KEYS.has(key) || key === "revision" || (key === "branch" && sourceType === "git")) continue;
-    carried[key] = value;
-  }
-  return carried;
-}
-
 const CRON_PATTERN = "^\\S+\\s+\\S+\\s+\\S+\\s+\\S+\\s+\\S+$";
+
+/** The stored options a save carries through for a source of `sourceType`. Only `branch` on a path
+ * source: the API rejects `revision` on every schedule and `branch` on git sources, and runs leave
+ * both out. The WebUI is served by the same server version, so it drops keys the API does not
+ * accept, which keeps a schedule with a stray key repairable instead of failing every save. */
+export function carriedOptions(options: Record<string, unknown> | JobOptions | null | undefined, sourceType: JobSource["type"]): Record<string, unknown> {
+  const branch: unknown = (options as Record<string, unknown> | null | undefined)?.branch;
+  return sourceType === "path" && branch !== undefined ? { branch } : {};
+}
 
 function scheduleInput(values: ScheduleValues): ScheduleInput {
   const job = jobInputFrom(values.job);
@@ -76,8 +71,8 @@ function labelNotes(stored: Schedule, formType: JobSource["type"]): string[] {
 const SCHEDULE_FIELDS = ["cron", "enabled", "source", "options"] as const;
 
 /** The fields of `after` that differ from `before`. Both sides must come from `scheduleInput`
- * so key order and option defaults match. Options also hold the stored keys the form does not
- * edit, filtered for the target source. An unchanged source is left out of the PATCH body so
+ * so key order and option defaults match. Options also hold the stored branch label of a path
+ * source, which the form does not edit. An unchanged source is left out of the PATCH body so
  * the server keeps its original owner's scope. */
 export function changedScheduleFields(before: ScheduleInput, after: ScheduleInput): Partial<ScheduleInput> {
   const changed: Partial<ScheduleInput> = {};

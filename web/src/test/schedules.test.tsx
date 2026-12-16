@@ -266,7 +266,7 @@ describe("stored option labels (#315)", () => {
     expect(patchBodies()[0]).toEqual({ cron: "0 4 * * *" });
   });
 
-  it("keeps option keys it does not know, without showing their values", async () => {
+  it("drops option keys the API does not accept when the options are saved", async () => {
     const options = { engines: "auto", sbom: false, future_key: "kept-value" } as Schedule["options"];
     const patchBodies = renderSchedules({ ...STORED, options });
     const dialog = await openEditor();
@@ -274,7 +274,7 @@ describe("stored option labels (#315)", () => {
     await userEvent.click(dialog.getByLabelText("Generate SBOM"));
     await save(dialog);
     await waitFor(() => expect(patchBodies()).toHaveLength(1));
-    expect(patchBodies()[0]).toEqual({ options: { future_key: "kept-value", engines: "auto", sbom: true } });
+    expect(patchBodies()[0]).toEqual({ options: { engines: "auto", sbom: true } });
   });
 
   it("creates a schedule without labels", async () => {
@@ -311,10 +311,11 @@ describe("stored option labels (#315)", () => {
 });
 
 describe("carriedOptions", () => {
-  it("keeps keys the form does not edit, minus the labels the source does not take", () => {
+  it("carries only a path source's branch", () => {
     const options = { engines: "all", sbom: true, fail_on: "high", branch: "main", revision: "abc1234", future_key: 1 } as Schedule["options"];
-    expect(carriedOptions(options, "path")).toEqual({ branch: "main", future_key: 1 });
-    expect(carriedOptions(options, "git")).toEqual({ future_key: 1 });
+    expect(carriedOptions(options, "path")).toEqual({ branch: "main" });
+    expect(carriedOptions(options, "git")).toEqual({});
+    expect(carriedOptions({ engines: "auto" }, "path")).toEqual({});
     expect(carriedOptions(null, "path")).toEqual({});
     expect(carriedOptions(undefined, "git")).toEqual({});
   });
