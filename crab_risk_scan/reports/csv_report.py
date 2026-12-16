@@ -1,4 +1,7 @@
-"""CSV export: one row per finding.
+"""CSV export: one row per finding (observation).
+
+The trailing ``group`` column holds the finding's correlation group ID, empty when no group lists it, and
+``group_primary`` is ``true`` for the one row that represents its group in counts and prioritised tables.
 
 Text cells that a spreadsheet would evaluate as a formula (leading ``=``, ``+``,
 ``-``, ``@``, tab or carriage return) are prefixed with an apostrophe.
@@ -10,7 +13,7 @@ from . import summary
 
 COLUMNS = ("severity", "category", "kind", "producer", "rule", "title", "path", "line", "end_line",
            "package", "version", "fixed_version", "cwe", "cvss", "epss", "kev", "status",
-           "exception_status", "new", "fingerprint")
+           "exception_status", "new", "fingerprint", "group", "group_primary")
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
@@ -56,6 +59,13 @@ def render(report):
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=COLUMNS, lineterminator="\r\n")
     writer.writeheader()
+    placement = {}
+    for group, members in summary.units(report):
+        first = summary.lead(members)
+        for finding in members:
+            placement[id(finding)] = ((group or {}).get("id"), finding is first)
     for finding in report["findings"]:
-        writer.writerow({key: guard(value) for key, value in row(finding).items()})
+        group, primary = placement[id(finding)]
+        values = {**row(finding), "group": group, "group_primary": primary}
+        writer.writerow({key: guard(value) for key, value in values.items()})
     return buffer.getvalue()

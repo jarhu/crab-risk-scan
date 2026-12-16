@@ -11,7 +11,7 @@ from . import dockerfile_build, image_secrets, profiles as control_profiles, ren
 from .compose import unevaluated_rules
 from .image_provenance import ORIGINS
 from .evidence import CATEGORIES, INVALID, LEVELS, credential, exception_eligible, fingerprint, load_json, purl_key, text, token
-from .triage import groups, relink, relink_image
+from .triage import groups, partition, relink, relink_image
 
 POLICY_LIMIT = 1024 * 1024
 EXCEPTIONS_LIMIT = 16 * 1024 * 1024
@@ -715,12 +715,17 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
     if rules.new_only and report.get("comparison", {}).get("runtime_bench") == "unverified":
         errors.append({"reason": "runtime_bench_baseline_unverified"})
 
-    # 5. Gates.
+    # 5. Gates. Each correlation group counts once, from its considered (unsuppressed, in-scope) members only;
+    # a group's effective severity is that of its most severe considered member.
     considered = [f for f in kept if not f["suppressed"]
                   and (rules.include_review or f["kind"] != "review")
                   and not (rules.new_only and "comparison" in report and not f.get("new"))]
+    units = partition(kept)
+    in_scope = {id(f) for f in considered}
+    open_units = [members for members in ([f for f in unit if id(f) in in_scope] for unit in units) if members]
+    unit_levels = [min(LEVELS.index(f["severity"]) for f in members) for members in open_units]
     threshold = None if rules.fail_on == "none" else LEVELS.index(rules.fail_on)
-    actionable = sum(threshold is not None and LEVELS.index(f["severity"]) <= threshold for f in considered)
+    actionable = sum(threshold is not None and level <= threshold for level in unit_levels)
     violations = []
     if actionable:
         violations.append({"gate": "severity", "count": actionable})
@@ -733,7 +738,7 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
                lambda f: "epss" in f and f["epss"]["score"] >= gates["epss"]),
               ("licenses", gates["licenses"], lambda f: f.get("risk_type") == "license"))
     for name, enabled, matches in checks:
-        count = sum(1 for f in considered if matches(f)) if enabled else 0
+        count = sum(any(matches(f) for f in members) for members in open_units) if enabled else 0
         if count:
             violations.append({"gate": name, "count": count})
     if gates["image_secrets"] is True:
@@ -759,14 +764,14 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
     for origin in ORIGINS:
         if origin in gates["image_origin"]:
             limit = LEVELS.index(gates["image_origin"][origin])
-            count = sum(bool(f.get("image_digest")) and f.get("risk_type") == "vulnerability"
-                        and f.get("image_origin", {}).get("status", "unknown") == origin
-                        and LEVELS.index(f["severity"]) <= limit for f in considered)
+            count = sum(any(bool(f.get("image_digest")) and f.get("risk_type") == "vulnerability"
+                            and f.get("image_origin", {}).get("status", "unknown") == origin
+                            and LEVELS.index(f["severity"]) <= limit for f in members) for members in open_units)
             if count:
                 violations.append({"gate": "image_origin:" + origin, "count": count})
     for level in LEVELS:
         if level in gates["max"]:
-            count = sum(f["severity"] == level for f in considered)
+            count = unit_levels.count(LEVELS.index(level))
             if count > gates["max"][level]:
                 violations.append({"gate": "max:" + level, "count": count, "limit": gates["max"][level]})
     # 6. Control profiles: after the gates, from the retained evidence only. Thresholds ignore fail_on,
@@ -808,12 +813,13 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
         owners.summarize(report)
     report["policy"] = {"passed": not violations, "source": rules.source, "minimum_severity": rules.fail_on,
                         "new_only": rules.new_only, "include_review": rules.include_review,
-                        "actionable": actionable, "suppressed": sum(f["suppressed"] for f in kept),
+                        "actionable": actionable,
+                        "suppressed": sum(all(f["suppressed"] for f in unit) for unit in units),
                         "disabled_findings": disabled, "violations": violations,
                         "expired_exceptions": [{"fingerprint": k, "expires": v} for k, v in sorted(expired.items())],
                         "stale_exceptions": stale}
     if threshold is not None and rules.fail_on != "unknown":
-        unscored = sum(f["severity"] == "unknown" for f in considered)
+        unscored = unit_levels.count(LEVELS.index("unknown"))
         if unscored:
             report["policy"]["unknown_below_threshold"] = unscored
     if disabled_rules:

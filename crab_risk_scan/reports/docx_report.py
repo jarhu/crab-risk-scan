@@ -214,7 +214,7 @@ def write_top(w, model, limit):
              for n, f in enumerate(top, 1)])
 
 
-def finding_pairs(finding):
+def finding_pairs(finding, related=()):
     pairs = [("Rule", summary.rule_id(finding)),
              ("Category", summary.CATEGORY_LABELS[finding["category"]]),
              ("Kind", summary.KIND_LABELS[finding["kind"]]),
@@ -241,12 +241,14 @@ def finding_pairs(finding):
         pairs.append(("New since base", "yes"))
     if finding.get("help_uri"):
         pairs.append(("Reference", finding["help_uri"]))
+    if related:
+        pairs.append(("Correlated with", ", ".join(map(summary.related_label, related))))
     pairs.append(("Fingerprint", finding["fingerprint"]))
     return pairs
 
 
 def write_details(w, report, model):
-    ranked = model["top"] + [f for f in report["findings"] if f.get("suppressed")]
+    ranked = model["ranked"] + [f for f in report["findings"] if f.get("suppressed")]
     detailed = ranked[:DETAIL_LIMIT]
     if not detailed:
         w.paragraph("No findings.")
@@ -258,7 +260,7 @@ def write_details(w, report, model):
         w.heading(f"{summary.SEVERITY_LABELS[level]} ({len(group)})", 2)
         for finding in group:
             w.heading(summary.title(finding), 3)
-            w.fields(finding_pairs(finding))
+            w.fields(finding_pairs(finding, model["related"].get(id(finding), ())))
     rest = ranked[DETAIL_LIMIT:]
     if rest:
         w.heading("Additional findings", 2)
