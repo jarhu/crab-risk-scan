@@ -5,6 +5,7 @@ The CI job installs them with `crab-risk-scan engines install --dest DIR` and se
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -55,6 +56,23 @@ class LiveEngineTests(unittest.TestCase):
         self.assertIn(("CKV_K8S_21", "kubernetes", "ConfigMap.default.fixture-settings", "configmap.yaml", 1, 7), hits)
         self.assertIn(("CKV_AWS_21", "cloudformation", "AWS::S3::Bucket.FixtureBucket", "bucket.yaml", 3, 7), hits)
         self.assert_checkov_coverage(report, sum(f[1] == "kubernetes" for f in hits))
+        namespace = next(f for f in report["findings"] if f["rule"] == "CKV_K8S_21")
+        self.assertEqual(namespace["help_uri"], "https://github.com/bridgecrewio/checkov/blob/3.2.495/"
+                                                "checkov/kubernetes/checks/resource/k8s/DefaultNamespace.py")
+        self.assertIn("(The default namespace should not be used)", namespace["message"])
+
+    def test_checkov_catalogue_matches_the_installed_engine(self):
+        # Issue #141: the packaged catalogue is exactly what tests/checkov_catalog.py derives from the pin.
+        venv = Path(os.environ["CRAB_ENGINE_DIR"]).parent / "venvs" / "checkov"
+        python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        if not python.is_file():
+            self.skipTest("requires the pinned Checkov virtual environment")
+        generator = Path(__file__).with_name("checkov_catalog.py")
+        packaged = Path(__file__).resolve().parents[1] / "crab_risk_scan" / "engines" / "checkov-checks.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            run = subprocess.run([str(python), "-I", str(generator)], capture_output=True, cwd=tmp, timeout=600)
+        self.assertEqual(run.returncode, 0, run.stderr.decode(errors="replace")[-2000:])
+        self.assertEqual(run.stdout, packaged.read_bytes())
 
     def test_checkov_mixed_ci_reports_corrected_resources(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -158,6 +176,62 @@ class LiveEngineTests(unittest.TestCase):
                 for line in (15, 20, 26, 31, 36, 56, 61, 67, 72, 77, 82, 90)}
         self.assertEqual(hits, url | path)
         self.assertEqual(len(report["findings"]), len(hits))
+
+    def test_python_parser_configuration_rules(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "python_parsers", "opengrep", 1)
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        # Each lxml parser factory with resolve_entities=True through module, alias, name and fully
+        # qualified imports, across lines and through a module constant. False, "internal", an
+        # omitted argument, a parameter and the standard-library parser stay clean.
+        xml = {("crab-python-xml-entities", "xml_entities.py", line) for line in (*range(12, 22), 25)}
+        # unsafe_load, unsafe_load_all and load_all with an unsafe loader from yaml, yaml.loader or
+        # yaml.cyaml, positionally or as Loader=. Safe and full loaders, a parameter loader and
+        # yaml.load (Bandit B506) stay clean.
+        loads = {("crab-python-yaml-unsafe-load", "yaml_load.py", line) for line in range(8, 18)}
+        self.assertEqual(hits, xml | loads)
+        self.assertEqual(len(report["findings"]), len(hits))
+
+    def test_python_constant_salt(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "python_kdf", "opengrep", 1)
+        # hashlib (also aliased and imported by name), bcrypt and cryptography (also through module aliases),
+        # positional and keyword, bytes, str and .encode(), raw bytes and a parenthesized implicit
+        # concatenation. Generated, supplied, module-constant, subscripted, f-string and concatenated salts,
+        # literals passed as other keywords, bcrypt.gensalt(), checkpw and methods on other objects stay clean.
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        self.assertEqual(hits, {("crab-python-constant-salt", "kdf.py", line)
+                                for line in (19, 20, 21, 22, 26, 30, 31, 32, 33, 34, 35, 36, 37)})
+        self.assertEqual(len(report["findings"]), len(hits))
+        self.assertEqual({(f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
+                         {("review", "medium", ("CWE-760",))})
+
+    def test_cookie_flag_rules(self):
+        report = engine_run(self, Path(__file__).resolve().parent / "fixtures" / "cookie_flags", "opengrep", 1)
+        hits = {(f["rule"], f["path"], f["line"]) for f in report["findings"]}
+        # set_cookie with secure=False or httponly=False, one or both flags, across lines, through a module
+        # constant and on a Django response. Session settings as module and class attributes, annotated and
+        # through a resolved `not DEBUG`. Express options with false, quoted keys, spreads, a module constant
+        # and TypeScript `as const`. True, omitted, parameter and numeric flags, delete_cookie,
+        # set_signed_cookie, **options, other cookie settings, request-derived values, two-argument calls,
+        # a lowercase httponly key, clearCookie, Cookies.set, options in a variable and expressions that only
+        # contain False (conditionals, .get defaults, `or False`, `not False`, `!false`, `?? false`) stay clean.
+        secure, httponly = "crab-python-cookie-secure", "crab-python-cookie-httponly"
+        js_secure, js_httponly = "crab-js-cookie-secure", "crab-js-cookie-httponly"
+        expected = {
+            *((secure, "views.py", line) for line in (9, 11, 15, 18, 19)),
+            *((httponly, "views.py", line) for line in (10, 11, 16)),
+            *((secure, "settings.py", line) for line in (4, 7, 11)),
+            *((httponly, "settings.py", line) for line in (5, 12)),
+            *((js_secure, "server.js", line) for line in (7, 11, 14, 15)),
+            *((js_httponly, "server.js", line) for line in (8, 12)),
+            *((js_secure, "server.ts", line) for line in (4, 5)),
+            (js_httponly, "server.ts", 4),
+        }
+        self.assertEqual(hits, expected)
+        self.assertEqual(len(report["findings"]), len(hits))
+        self.assertEqual({(f["rule"], f["kind"], f["severity"], tuple(f["cwe"])) for f in report["findings"]},
+                         {(secure, "review", "medium", ("CWE-614",)), (js_secure, "review", "medium", ("CWE-614",)),
+                          (httponly, "review", "medium", ("CWE-1004",)),
+                          (js_httponly, "review", "medium", ("CWE-1004",))})
 
     def test_pinned_powershell_module_scans_a_clean_script(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -91,6 +91,18 @@ LOCKFILES = {
     "renv.lock": "CRAN", "Package.resolved": "SwiftURL", "conan.lock": "ConanCenter",
     "cabal.project.freeze": "Hackage", "stack.yaml.lock": "Hackage",
 }
+# Lockfiles that a live engine must list as a source (#131). An omitted one, for example a file the
+# engine could not parse, makes the import partial or failed. A name is listed only while
+# tests/test_live_infrastructure.py confirms that the pinned engine reports it with a runtime and with a
+# dev-only dependency. Trivy 0.76.2 skips npm-shrinkwrap.json and pdm.lock and reads only the default
+# section of Pipfile.lock. Manifests such as requirements*.txt, *.deps.json, go.mod and pom.xml stay
+# informational in OSV's unevaluated_manifests.
+_SHARED_LOCKFILES = frozenset({"uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock",
+                               "poetry.lock", "Cargo.lock", "Gemfile.lock", "composer.lock"})
+REPORTED_LOCKFILES = {
+    "trivy": _SHARED_LOCKFILES,
+    "osv-scanner": _SHARED_LOCKFILES | {"npm-shrinkwrap.json", "Pipfile.lock", "pdm.lock"},
+}
 OSV_DEFAULT_ECOSYSTEMS = ("npm", "PyPI", "crates.io", "Go", "Maven", "NuGet", "RubyGems", "Packagist",
                           "Pub", "Hex")
 OSV_DATABASE_URL = "https://osv-vulnerabilities.storage.googleapis.com/{}/all.zip"
@@ -754,6 +766,11 @@ class Files:
         return [p for p in self.paths if PurePosixPath(p).suffix.lower() in suffixes]
 
 
+# Names pinned Checkov 3.2.495 reads (checkov/common/util/dockerfile.py, DOCKERFILE_MASK). Containerfile, Dockerfile-*,
+# Dockerfile_* and other capitalizations get the native check only (#143).
+CHECKOV_DOCKERFILE = re.compile(r"^(?:.+\.)?[Dd]ockerfile(?:\..+)?$(?<!\.[Dd]ockerignore)")
+
+
 def inventory(root):
     files = Files(root=Path(root))
     for folder, dirs, names in os.walk(root):
@@ -769,7 +786,7 @@ def inventory(root):
             files.paths.append(rel)
             files.names.add(name)
             files.suffixes.add(PurePosixPath(name).suffix.lower())
-            if is_dockerfile(path):
+            if is_dockerfile(path) and CHECKOV_DOCKERFILE.fullmatch(name):
                 files.names.add("Dockerfile")
     return files
 
@@ -780,6 +797,13 @@ def manifest_ecosystem(name):
     if name.endswith(".deps.json"):
         return "NuGet"
     return LOCKFILES.get(name)
+
+
+def reported_lockfiles(name, files):
+    """Checkout lockfiles that the live engine `name` must report as sources."""
+    names = REPORTED_LOCKFILES.get(name, frozenset())
+    return [path for path in files.paths
+            if (parts := PurePosixPath(path).parts)[-1] in names and "node_modules" not in parts]
 
 
 def ecosystems(files):
@@ -1371,14 +1395,14 @@ def run_engines(options, work_root, *, archive=None, omit_image=False, into=None
             # The cached list is exactly the set passed to the successful batches.
             meta["targets"] = len(_shellcheck_files(files))
         if name in {"trivy", "osv-scanner"} and status in {"complete", "skipped"}:
-            # Start with lockfiles supported by both live scanners. Saved imports can cover a subset.
-            expected = [path for path in files.paths if PurePosixPath(path).name in {"uv.lock", "package-lock.json"}]
+            # Reconcile only the lockfiles supported by this live engine, excluding node_modules.
+            expected = reported_lockfiles(name, files)
             if name == "osv-scanner":
                 # Keep the inventory even when OSV exits 128 without writing a report.
                 meta["expected_manifests"] = sorted(osv_manifests(files))
             if expected:
                 meta["expected_lockfiles"] = sorted(expected)
-                if reason == "no_packages":
+                if status == "skipped" and reason == "no_packages":
                     status, reason = "failed", "lockfile_not_reported"
         if truncated and status in {"complete", "partial", "skipped"}:
             status, reason = ("partial" if ctx.report.is_file() else "failed"), "inventory_truncated"

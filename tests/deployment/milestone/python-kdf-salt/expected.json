@@ -1,0 +1,6 @@
+{
+  "engine": "opengrep",
+  "findings": [
+    {"rule": "crab-python-constant-salt", "kind": "review", "path": "passwords.py", "line": 5}
+  ]
+}

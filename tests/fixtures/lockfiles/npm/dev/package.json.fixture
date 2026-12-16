@@ -1,0 +1,8 @@
+{
+  "name": "crab-fixture",
+  "version": "1.0.0",
+  "private": true,
+  "devDependencies": {
+    "ms": "2.1.3"
+  }
+}

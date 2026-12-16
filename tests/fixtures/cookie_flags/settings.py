@@ -1,0 +1,24 @@
+import os
+
+DEBUG = True
+SESSION_COOKIE_SECURE = False
+SESSION_COOKIE_HTTPONLY = False
+# Resolved from the literal DEBUG above.
+SESSION_COOKIE_SECURE = not DEBUG
+
+
+class DevelopmentConfig:
+    SESSION_COOKIE_SECURE = False
+    SESSION_COOKIE_HTTPONLY: bool = False
+
+
+class ProductionConfig:
+    SESSION_COOKIE_SECURE = True
+    SESSION_COOKIE_HTTPONLY = True
+
+
+SESSION_COOKIE_SAMESITE = None
+CSRF_COOKIE_SECURE = False
+LANGUAGE_COOKIE_HTTPONLY = False
+SESSION_COOKIE_SECURE_DEFAULT = False
+SESSION_COOKIE_SECURE = os.environ.get("SECURE", "") == "1" or False

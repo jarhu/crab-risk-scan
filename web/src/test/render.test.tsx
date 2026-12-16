@@ -75,6 +75,14 @@ describe("scan coverage", () => {
     expect(screen.queryByText("crab/mojo")).not.toBeInTheDocument();
   });
 
+  it("lists Python the scanner could not parse", () => {
+    const python = { status: "partial", targets: 2, findings: 1, reasons: ["SyntaxError"] };
+    render(<Coverage scan={scan({ sql: skipped, mojo: skipped, jinja: skipped, python })} />);
+    expect(screen.getByText("crab/python")).toBeInTheDocument();
+    expect(screen.getByText("SyntaxError")).toBeInTheDocument();
+    expect(screen.queryByText("crab/sql")).not.toBeInTheDocument();
+  });
+
   it("lists a Compose scope skipped for a missing parser beside the families", () => {
     const view = {
       ...scan({ sql: skipped, mojo: skipped, jinja: skipped }),
