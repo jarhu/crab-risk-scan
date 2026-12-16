@@ -464,6 +464,9 @@ export interface JobOptions {
   engines?: string;
   sbom?: boolean;
   fail_on?: string;
+  /** Snapshot labels for path sources only; schedules accept `branch` but not `revision`. The WebUI keeps them but does not edit them. */
+  branch?: string;
+  revision?: string;
 }
 
 export type JobStatus = "queued" | "running" | "succeeded" | "failed" | "cancelled";
