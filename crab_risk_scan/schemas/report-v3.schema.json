@@ -926,6 +926,29 @@
         "suppressed": {"type": "integer", "minimum": 0},
         "disabled_findings": {"type": "integer", "minimum": 0},
         "disabled_rules": {"type": "array", "items": {"type": "string", "maxLength": 513}, "uniqueItems": true},
+        "rule_scopes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["paths", "disabled", "severity", "disabled_findings", "severity_findings"],
+            "properties": {
+              "paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+              "disabled": {"type": "array", "items": {"type": "string", "maxLength": 513}},
+              "severity": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["rule", "severity"],
+                  "properties": {"rule": {"type": "string", "maxLength": 513}, "severity": {"$ref": "#/$defs/level"}}
+                }
+              },
+              "disabled_findings": {"type": "integer", "minimum": 0},
+              "severity_findings": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
         "violations": {
           "type": "array",
           "items": {

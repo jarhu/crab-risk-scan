@@ -11,8 +11,11 @@ from unittest import mock
 import jsonschema
 
 from crab_risk_scan import engines, enrich
-from crab_risk_scan.policy import (PolicyError, dockerfile_unevaluated_rules, exit_status, license_acceptable,
-                                   parse_exceptions, parse_policy, reevaluate)
+from crab_risk_scan import report_schema
+from crab_risk_scan.policy import (MAX_SCOPE_PATHS, MAX_SCOPES, PolicyError, apply_rules, comparable_scopes,
+                                   credential_producers, dockerfile_unevaluated_rules, exit_status, finding_parts,
+                                   license_acceptable, parse_exceptions, parse_policy, reevaluate, stable_ids,
+                                   verified_absence)
 from crab_risk_scan.reporting import collect
 from test_reports import ROOT, cli, validate
 
@@ -28,6 +31,11 @@ EXCEPTIONS = {"version": 2, "exceptions": [
     {"fingerprint": "b" * 64, "status": "not_affected", "justification": "code_not_reachable",
      "reason": "Feature disabled", "reviewer": "platform-team"},
     {"fingerprint": "c" * 64, "status": "false_positive", "reason": "Test fixture", "reviewer": "dev-lead"}]}
+# Issue #156: path-scoped rule settings.
+SCOPED = {"version": 1, "fail_on": "low", "rules": {"scopes": [
+    {"paths": ["tests/", "**/test_*.py"], "disabled": ["shellcheck/SC2086"]},
+    {"paths": ["package-lock.json"], "severity": {"trivy/*": "info", "osv/*": "info",
+                                                  "trivy/GHSA-xxxx-0002": "medium"}}]}}
 TODAY = date(2026, 11, 20)
 REPOSITORY = "https://git.example/team/app"
 
@@ -65,6 +73,83 @@ class PolicyFileTests(unittest.TestCase):
                     parse_policy(doc)
                 self.assertEqual(caught.exception.reason, "invalid_policy")
                 self.assertFalse(validator.is_valid(doc))
+
+    def test_rule_scopes_parse_and_validate(self):
+        schema("policy-v1.schema.json").validate(SCOPED)
+        first, second = parse_policy(SCOPED).scopes
+        self.assertEqual((first.paths, first.disabled, first.severity), (("tests/", "**/test_*.py"),
+                                                                         ("shellcheck/SC2086",), {}))
+        self.assertEqual([rule.segments for rule in first.rules], [("**", "tests"), ("**", "test_*.py")])
+        self.assertEqual((second.paths, second.disabled, second.severity["trivy/*"]),
+                         (("package-lock.json",), (), "info"))
+        self.assertEqual(parse_policy({"version": 1}).scopes, ())
+
+    def test_invalid_rule_scopes(self):
+        def scoped(*scopes, **rules):
+            return {"version": 1, "rules": dict(rules, scopes=list(scopes))}
+
+        def entry(paths=("tests/",), **rules):
+            return dict({"paths": list(paths)}, **(rules or {"disabled": ["bandit/B101"]}))
+
+        cases = [{"version": 1, "rules": {"scopes": {"paths": ["tests/"]}}},
+                 scoped({"disabled": ["bandit/B101"]}), scoped(entry(())), scoped(entry(("a", "a"))),
+                 scoped(entry([f"d{i}/" for i in range(MAX_SCOPE_PATHS + 1)])),
+                 scoped(*[entry((f"d{i}/",)) for i in range(MAX_SCOPES + 1)]),
+                 scoped(entry(), entry()), scoped(dict(entry(), extra=True)), scoped(entry(("a",), disabled=[])),
+                 scoped({"paths": ["a"]}), scoped(entry(("a",), disabled=[], severity={})),
+                 scoped(entry(disabled=["bandit/*"])), scoped(entry(disabled=["bandit/B101", "bandit/B101"])),
+                 scoped(entry(severity={"*/x": "low"})), scoped(entry(severity={"bandit/B1*": "low"})),
+                 scoped(entry(severity={"bandit/*": "severe"})), scoped(entry(paths=[1])),
+                 {"version": 1, "rules": {"disabled": ["bandit/*"]}},
+                 {"version": 1, "rules": {"severity": {"bandit/*": "low"}}}]
+        cases += [scoped(entry((pattern,))) for pattern in (
+            "a//b", "//a", "a//", "./a", "a/../b", "a/.", "..", "a\\b", "!a", "a[b]", " a", "a ", "a\tb", "a\x85",
+            "/", "", "a" * 257)]
+        validator = schema("policy-v1.schema.json")
+        for doc in cases:
+            with self.subTest(doc=doc):
+                with self.assertRaises(PolicyError) as caught:
+                    parse_policy(doc)
+                self.assertEqual(caught.exception.reason, "invalid_policy")
+                self.assertNotIn("a//", str(caught.exception))
+                self.assertFalse(validator.is_valid(doc))
+
+    def test_rule_scope_patterns_reuse_the_codeowners_syntax(self):
+        validator = schema("policy-v1.schema.json")
+        for pattern in ("/tests/", "tests/", "**", "?.py", "app/*/page.tsx", "a**", "...", ".github/", "a b/c",
+                        "#notes", "a" * 256):
+            with self.subTest(pattern=pattern):
+                doc = {"version": 1, "rules": {"scopes": [{"paths": [pattern], "disabled": ["bandit/B101"]}]}}
+                self.assertTrue(validator.is_valid(doc))
+                parse_policy(doc)
+        cases = (("tests/**", "tests/a.py", True), ("tests/**", "src/tests/a.py", False),
+                 ("tests/", "tests/a.py", True), ("tests/", "src/tests/a.py", True), ("tests/", "tests", False),
+                 ("/tests/", "src/tests/a.py", False), ("**/test_*.py", "a/b/test_x.py", True),
+                 ("**/test_*.py", "test_x.py", True), ("*.py", "a/b/c.py", True), ("*.py", "a/b/c.PY", False),
+                 ("Tests/", "tests/a.py", False), ("app/*/page.tsx", "app/x/page.tsx", True),
+                 ("app/*/page.tsx", "app/x/y/page.tsx", False), ("tests/fixtures/**", "tests/fixtures/a/b", True),
+                 ("**", "a/b", True))
+        for pattern, path, expected in cases:
+            with self.subTest(pattern=pattern, path=path):
+                rule, = parse_policy({"version": 1, "rules": {"scopes": [
+                    {"paths": [pattern], "disabled": ["bandit/B101"]}]}}).scopes[0].rules
+                self.assertEqual(rule.matches(finding_parts({"path": path})), expected)
+        for hit in ({"path": "tests/a.py", "image_digest": "sha256:" + "0" * 64}, {"path": None}, {"path": ""},
+                    {}, {"path": "tests/../a.py"}, {"path": "./tests/a.py"}, {"path": "tests//a.py"},
+                    {"path": "tests\\a.py"}, {"path": "/tests/a.py"}):
+            with self.subTest(hit=hit):
+                self.assertIsNone(finding_parts(hit))
+
+    def test_rule_scope_matching_is_bounded(self):
+        # The most scopes and patterns against many distinct untrusted paths; each path is matched once.
+        scopes = [{"paths": [f"**/d{i}-{j}/**/x*y*z*.py" if j % 2 else f"src/*/m{i}-{j}/" for j in range(MAX_SCOPE_PATHS)],
+                   "disabled": [f"bandit/B{i}"]} for i in range(MAX_SCOPES)]
+        rules = parse_policy({"version": 1, "rules": {"scopes": scopes}})
+        findings = [{"producer": "bandit", "rule": "B1", "severity": "low", "path": f"a/b{n % 3000}/c/d/e/test_{n}.py"}
+                    for n in range(6000)]
+        kept, disabled, disabled_rules, rows = apply_rules(findings, rules, {})
+        self.assertEqual((len(kept), disabled, disabled_rules), (6000, 0, set()))
+        self.assertEqual(len(rows), MAX_SCOPES)
 
     def test_invalid_exceptions_and_v1_baseline(self):
         entry = EXCEPTIONS["exceptions"][0]
@@ -211,6 +296,134 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(report["policy"]["violations"], [{"gate": "max:low", "count": 2, "limit": 1}])
         self.assertEqual(self.run_collect(policy=strict, fail_on="critical")["policy"]["minimum_severity"],
                          "critical")
+
+    def scoped_inputs(self, meta=None):
+        (self.root / "tests").mkdir(exist_ok=True)
+        (self.root / "tests/run.sh").write_text("#!/bin/sh\necho $1\n")
+        rows = [{"code": 2086, "level": "warning", "file": path, "line": 2, "endLine": 2, "column": 6, "endColumn": 8}
+                for path in ("run.sh", "tests/run.sh")]
+        self.inputs[0] = ("shellcheck", self.save("shellcheck.json", rows), meta or {"origin": "report"})
+
+    def rows(self, report):
+        return [(r["disabled_findings"], r["severity_findings"]) for r in report["policy"]["rule_scopes"]]
+
+    def test_rule_scopes(self):
+        self.scoped_inputs()
+        policy = self.save("scoped.json", SCOPED)
+        report = self.run_collect(policy=policy)
+        report_schema.validate(report)
+        self.assertEqual([f["path"] for f in self.find(report, "SC2086")], ["run.sh"])
+        result = report["policy"]
+        self.assertEqual((result["disabled_findings"], result["disabled_rules"]), (1, ["shellcheck/SC2086"]))
+        self.assertEqual(result["rule_scopes"], [
+            dict(SCOPED["rules"]["scopes"][0], severity=[], disabled_findings=1, severity_findings=0),
+            {"paths": ["package-lock.json"], "disabled": [],
+             "severity": [{"rule": "osv/*", "severity": "info"}, {"rule": "trivy/*", "severity": "info"},
+                          {"rule": "trivy/GHSA-xxxx-0002", "severity": "medium"}],
+             "disabled_findings": 0, "severity_findings": 3}])
+        self.assertEqual(list(result)[list(result).index("disabled_rules") + 1], "rule_scopes")
+        # producer/* re-rates every rule of the producer; an exact key in the same scope wins.
+        ratings = {f["rule"]: (f["severity"], f["original_severity"]) for f in report["findings"]
+                   if f["producer"] in ("trivy", "osv")}
+        self.assertEqual(ratings, {"CVE-2099-0001": ("info", "LOW"), "GHSA-xxxx-0002": ("medium", "LOW"),
+                                   "MAL-2026-0001": ("info", "unknown")})
+        # The severity threshold reacts; the secrets and malicious gates do not read severity.
+        unscoped = self.run_collect(policy=self.save("plain.json", {"version": 1, "fail_on": "low"}))
+        self.assertNotIn("rule_scopes", unscoped["policy"])
+        self.assertEqual(unscoped["policy"]["actionable"] - result["actionable"], 3)
+        gates = {v["gate"]: v["count"] for v in result["violations"]}
+        self.assertEqual({k: v for k, v in gates.items() if k in ("secrets", "malicious")}, {"secrets": 1, "malicious": 1})
+        # Re-evaluation with the same policy is idempotent; without scopes, the rows and overrides are carried.
+        self.assertEqual(reevaluate(report, policy=policy, today=TODAY), report)
+        for carried in (reevaluate(report, today=TODAY),
+                        reevaluate(report, policy=self.save("plain.json", {"version": 1}), today=TODAY)):
+            self.assertEqual(carried["findings"], report["findings"])
+            self.assertEqual({k: carried["policy"][k] for k in ("disabled_findings", "disabled_rules", "rule_scopes")},
+                             {k: result[k] for k in ("disabled_findings", "disabled_rules", "rule_scopes")})
+        # A different scope set lists its own rows first; earlier rows keep their counts.
+        other = {"version": 1, "rules": {"scopes": [{"paths": ["nowhere/"], "disabled": ["bandit/B101"]},
+                                                    SCOPED["rules"]["scopes"][1]]}}
+        again = validate(reevaluate(report, policy=self.save("other.json", other), today=TODAY))
+        self.assertEqual(self.rows(again), [(0, 0), (0, 3), (1, 0)])
+        self.assertEqual(again["policy"]["rule_scopes"][2]["paths"], ["tests/", "**/test_*.py"])
+        self.assertEqual(again["policy"]["disabled_rules"], ["shellcheck/SC2086"])
+        self.assertLessEqual(sum(r[0] for r in self.rows(again)), again["policy"]["disabled_findings"])
+        # gate prints the policy block with the rows.
+        run = cli("gate", self.save("report.json", unscoped), "--policy", policy)
+        self.assertEqual(run.returncode, 1, run.stderr)
+        printed = json.loads(run.stdout)
+        self.assertEqual(printed["rule_scopes"], result["rule_scopes"])
+        self.assertEqual(printed["disabled_findings"], 1)
+
+    def test_rule_scope_precedence(self):
+        self.scoped_inputs()
+
+        def evaluate(*scopes, **rules):
+            report = validate(self.run_collect(policy=self.save("p.json", {"version": 1, "rules": dict(
+                rules, scopes=list(scopes))})))
+            return {f["path"]: f["severity"] for f in self.find(report, "SC2086")}, report
+
+        # The last matching scope with an entry wins, even over an exact key in an earlier one.
+        ratings, report = evaluate({"paths": ["*.sh"], "severity": {"shellcheck/SC2086": "critical"}},
+                                   {"paths": ["tests/"], "severity": {"shellcheck/*": "low"}})
+        self.assertEqual(ratings, {"run.sh": "critical", "tests/run.sh": "low"})
+        self.assertEqual(self.rows(report), [(0, 1), (0, 1)])
+        # Within a scope an exact key beats producer/*; a scope beats the global override.
+        ratings, report = evaluate({"paths": ["tests/"], "severity": {"shellcheck/*": "info",
+                                                                       "shellcheck/SC2086": "high"}},
+                                   severity={"shellcheck/SC2086": "medium"})
+        self.assertEqual(ratings, {"run.sh": "medium", "tests/run.sh": "high"})
+        # Disable beats severity, and a drop counts for the last scope that disables the key.
+        ratings, report = evaluate({"paths": ["tests/"], "disabled": ["shellcheck/SC2086"]},
+                                   {"paths": ["**/run.sh"], "severity": {"shellcheck/SC2086": "high"}},
+                                   {"paths": ["tests/run.sh"], "disabled": ["shellcheck/SC2086"]})
+        self.assertEqual(ratings, {"run.sh": "high"})
+        self.assertEqual(self.rows(report), [(0, 0), (0, 1), (1, 0)])
+        # A global disable is not attributed to a scope; a scope that matches nothing keeps a zero row.
+        ratings, report = evaluate({"paths": ["tests/"], "disabled": ["shellcheck/SC2086"]},
+                                   {"paths": ["nowhere/"], "disabled": ["bandit/B101"]},
+                                   disabled=["shellcheck/SC2086"])
+        self.assertEqual((ratings, self.rows(report), report["policy"]["disabled_findings"]), ({}, [(0, 0), (0, 0)], 2))
+        self.assertEqual(report["policy"]["disabled_rules"], ["shellcheck/SC2086"])
+        ratings, report = evaluate({"paths": ["nowhere/"], "disabled": ["shellcheck/SC2086"]})
+        self.assertEqual((len(ratings), self.rows(report)), (2, [(0, 0)]))
+        self.assertNotIn("disabled_rules", report["policy"])
+
+    def test_scoped_drop_is_not_a_verified_fix(self):
+        engine = {"origin": "engine", "status": "complete", "version": "0.11.0",
+                  "rule_pack": engines.REGISTRY["shellcheck"].rule_pack}
+        self.scoped_inputs(engine)
+        self.inputs = self.inputs[:1]
+        base = self.save("base.json", self.run_collect(repository=REPOSITORY))
+        policy = self.save("scoped.json", SCOPED)
+        head = self.run_collect(new_since=base, policy=policy, repository=REPOSITORY)
+        self.assertEqual(head["comparison"]["fixed"], [])
+        self.assertEqual([f["path"] for f in head["comparison"]["unverified"]], ["tests/run.sh"])
+        # Without the scope the same absence is a fix.
+        self.save("shellcheck.json", [{"code": 2086, "level": "warning", "file": "run.sh", "line": 2, "endLine": 2,
+                                       "column": 6, "endColumn": 8}])
+        fixed = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]["fixed"]
+        self.assertEqual([f["path"] for f in fixed], ["tests/run.sh"])
+
+    def test_scoped_drop_leaves_an_out_of_scope_fix_unverified(self):
+        # disabled_rules carries no path, so a scoped drop withholds verification of the rule everywhere.
+        engine = {"origin": "engine", "status": "complete", "version": "0.11.0",
+                  "rule_pack": engines.REGISTRY["shellcheck"].rule_pack}
+        self.scoped_inputs(engine)
+        self.inputs = self.inputs[:1]
+        base = self.save("base.json", self.run_collect(repository=REPOSITORY))
+        # run.sh, outside the scope, is fixed; tests/run.sh is still reported and dropped by the scope.
+        self.save("shellcheck.json", [{"code": 2086, "level": "warning", "file": "tests/run.sh", "line": 2,
+                                       "endLine": 2, "column": 6, "endColumn": 8}])
+        policy = self.save("scoped.json", SCOPED)
+        head = self.run_collect(new_since=base, policy=policy, repository=REPOSITORY)
+        self.assertEqual(head["policy"]["disabled_rules"], ["shellcheck/SC2086"])
+        self.assertEqual(head["comparison"]["fixed"], [])
+        self.assertEqual(sorted(f["path"] for f in head["comparison"]["unverified"]), ["run.sh", "tests/run.sh"])
+        # Without the scope the out-of-scope absence is a fix.
+        plain = self.run_collect(new_since=base, repository=REPOSITORY)["comparison"]
+        self.assertEqual([f["path"] for f in plain["fixed"]], ["run.sh"])
+        self.assertEqual(plain["unverified"], [])
 
     def test_exceptions_expiry_stale_and_review_scope(self):
         base = self.run_collect()
@@ -476,3 +689,31 @@ class EvaluationTests(unittest.TestCase):
         self.assertFalse(json.loads(run.stdout)["passed"])
         run = cli("gate", saved, "--fail-on", "none")
         self.assertEqual(run.returncode, 1, run.stderr + run.stdout)
+
+
+class CredentialScopeTests(unittest.TestCase):
+    BUILD = {"producer": "crab", "rule": "CRAB-BUILD-002", "category": "iac", "fingerprint": "d" * 64,
+             "credential_identity": "hmac-sha256-v1"}
+    IMAGE_SECRET = {"producer": "crab", "rule": "CRAB-IMGSEC-aws-access-key", "category": "secrets",
+                    "fingerprint": "e" * 64, "image_digest": "sha256:" + "0" * 64, "image_secret": {}}
+
+    def report(self, *findings, key_id="1" * 64):
+        return {"tool": {"name": "crab-risk-scan", "version": "0"}, "target": "app", "repository": REPOSITORY,
+                "imports": [], "errors": [], "findings": [dict(f) for f in findings], "credential_key_id": key_id}
+
+    def test_image_secrets_do_not_affect_key_continuity(self):
+        # Image secret fingerprints never depend on CRAB_CREDENTIAL_KEY.
+        self.assertEqual(credential_producers(self.report(self.BUILD, self.IMAGE_SECRET)), {"crab": True})
+        self.assertEqual(credential_producers(self.report(self.IMAGE_SECRET)), {})
+        unkeyed = {"producer": "gitleaks", "rule": "generic-api-key", "category": "secrets"}
+        self.assertEqual(credential_producers(self.report(unkeyed)), {"gitleaks": False})
+
+    def test_removed_keyed_credential_is_fixed_beside_an_image_secret(self):
+        removed = dict(self.BUILD, fingerprint="f" * 64)
+        base = self.report(self.BUILD, removed, self.IMAGE_SECRET)
+        head = self.report(self.BUILD, self.IMAGE_SECRET)
+        covered = comparable_scopes(base, head)
+        self.assertIn(("crab", "credential_identity"), covered)
+        self.assertTrue(verified_absence(removed, covered, stable_ids(base["findings"]), set()))
+        rotated = comparable_scopes(base, dict(head, credential_key_id="2" * 64))
+        self.assertNotIn(("crab", "credential_identity"), rotated)

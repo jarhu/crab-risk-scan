@@ -23,6 +23,11 @@ JUSTIFICATIONS = ("code_not_present", "code_not_reachable", "requires_configurat
 GATES = ("secrets", "malicious", "kev", "epss", "licenses", "max", "image_origin", "image_eol", "image_secrets",
          "image_trust")
 RULE_KEY = re.compile(r"[\w@.+:~^!-]{1,256}/[\w@.+:/~^!-]{1,256}", re.ASCII)
+# `producer/*` in a path scope's severity overrides: every rule of the producer, matched by producer equality.
+SCOPE_KEY = re.compile(r"[\w@.+:~^!-]{1,256}/\*", re.ASCII)
+MAX_SCOPES = 32
+MAX_SCOPE_PATHS = 16
+PATTERN_MESSAGE = "rules.scopes paths must be CODEOWNERS-style patterns without '!', '[', '\\', '//' or '..'"
 FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 LICENSE_RULE = "CRAB-LIC-001"
@@ -49,6 +54,15 @@ class PolicyError(ValueError):
         self.reason = reason
 
 
+@dataclass(frozen=True)
+class Scope:
+    """One `rules.scopes` entry. `paths` and `disabled` keep the configured order for `policy.rule_scopes`."""
+    paths: tuple
+    rules: tuple        # compiled ownership.Rule per path pattern
+    disabled: tuple
+    severity: dict
+
+
 @dataclass
 class Policy:
     source: str = "default"
@@ -63,6 +77,7 @@ class Policy:
     deny: frozenset = frozenset()
     allow: frozenset = frozenset()
     license_severity: str = "high"
+    scopes: tuple = ()
     # Profile ID -> {"findings": {"severity", "max"}?, "insufficient_evidence": {"max"}?, "controls": set | None}.
     profiles: dict = field(default_factory=dict)
 
@@ -133,7 +148,7 @@ def parse_policy(doc):
             require(level in LEVELS, reason, "gates.image_origin values must be severities")
             result.gates["image_origin"][origin] = level
     rules = doc.get("rules", {})
-    only_keys(rules, ("disabled", "severity"), reason, "rules")
+    only_keys(rules, ("disabled", "severity", "scopes"), reason, "rules")
     disabled = string_list(rules.get("disabled", []), reason, "rules.disabled")
     require(all(RULE_KEY.fullmatch(k) for k in disabled), reason, "rules.disabled entries use producer/rule")
     result.disabled = frozenset(disabled)
@@ -143,6 +158,12 @@ def parse_policy(doc):
         require(RULE_KEY.fullmatch(key), reason, "rules.severity keys use producer/rule")
         require(level in LEVELS, reason, "rules.severity values must be severities")
     result.severity = dict(overrides)
+    scopes = rules.get("scopes", [])
+    require(isinstance(scopes, list) and len(scopes) <= MAX_SCOPES, reason,
+            f"rules.scopes must be an array of at most {MAX_SCOPES} entries")
+    result.scopes = tuple(parse_scope(entry, reason) for entry in scopes)
+    require(len({scope_key(scope_row(s)) for s in result.scopes}) == len(scopes), reason,
+            "rules.scopes entries must be unique")
     licenses = doc.get("licenses", {})
     only_keys(licenses, ("deny", "allow", "severity"), reason, "licenses")
     result.deny = frozenset(v.lower() for v in string_list(licenses.get("deny", []), reason, "licenses.deny"))
@@ -155,6 +176,37 @@ def parse_policy(doc):
     for name, entry in thresholds.items():
         result.profiles[name] = profile_threshold(name, entry, reason)
     return result
+
+
+def path_pattern(value, reason):
+    """A CODEOWNERS-style pattern, compiled with the ownership matcher. Rejects what parse_codeowners ignores."""
+    require(isinstance(value, str) and 0 < len(value) <= 256 and value.strip() == value
+            and owners._no_control(value) and not any(c in value for c in "![\\") and "//" not in value,
+            reason, PATTERN_MESSAGE)
+    rule = owners.compile_pattern(value)
+    require(rule is not None, reason, PATTERN_MESSAGE)
+    return rule
+
+
+def parse_scope(entry, reason):
+    only_keys(entry, ("paths", "disabled", "severity"), reason, "rules.scopes entry")
+    paths = entry.get("paths")
+    require(isinstance(paths, list) and 0 < len(paths) <= MAX_SCOPE_PATHS, reason,
+            f"rules.scopes paths must be a non-empty array of at most {MAX_SCOPE_PATHS} distinct patterns")
+    compiled = tuple(path_pattern(p, reason) for p in paths)
+    require(len(set(paths)) == len(paths), reason,
+            f"rules.scopes paths must be a non-empty array of at most {MAX_SCOPE_PATHS} distinct patterns")
+    disabled = string_list(entry.get("disabled", []), reason, "rules.scopes disabled")
+    require(all(RULE_KEY.fullmatch(k) for k in disabled) and len(set(disabled)) == len(disabled), reason,
+            "rules.scopes disabled entries are distinct producer/rule keys")
+    overrides = entry.get("severity", {})
+    require(isinstance(overrides, dict), reason, "rules.scopes severity must be an object")
+    for key, level in overrides.items():
+        require(RULE_KEY.fullmatch(key) or SCOPE_KEY.fullmatch(key), reason,
+                "rules.scopes severity keys use producer/rule or producer/*")
+        require(level in LEVELS, reason, "rules.scopes severity values must be severities")
+    require(disabled or overrides, reason, "rules.scopes entries need disabled rules or severity overrides")
+    return Scope(tuple(paths), compiled, tuple(disabled), dict(overrides))
 
 
 def profile_threshold(name, entry, reason):
@@ -318,10 +370,11 @@ def python_unevaluated_rules(head):
 
 
 def credential_producers(report):
-    """Whether every credential from each producer has a keyed identity."""
+    """Whether every key-dependent credential from each producer has a keyed identity; image secrets never use
+    the key."""
     result = {}
     for hit in report.get("findings", ()):
-        if credential(hit):
+        if credential(hit) and "image_secret" not in hit:
             producer = hit["producer"]
             result[producer] = result.get(producer, True) and exception_eligible(hit)
     return result
@@ -532,6 +585,93 @@ def warn(exc):
     print(f"crab-risk-scan: {exc}", file=sys.stderr)
 
 
+def finding_parts(hit):
+    """The path segments a scope pattern is matched against, or None: no path, an image finding, or a path
+    that is not a plain relative POSIX path (as in ownership)."""
+    path = hit.get("path")
+    if not isinstance(path, str) or not path or hit.get("image_digest") or "\\" in path:
+        return None
+    parts = tuple(path.split("/"))
+    return None if any(part in ("", ".", "..") for part in parts) else parts
+
+
+def scope_row(scope, disabled=0, severity=0):
+    """A `policy.rule_scopes` row. Severity overrides are listed by key: report keys stay schema-defined."""
+    return {"paths": list(scope.paths), "disabled": list(scope.disabled),
+            "severity": [{"rule": key, "severity": level} for key, level in sorted(scope.severity.items())],
+            "disabled_findings": disabled, "severity_findings": severity}
+
+
+def scope_key(row):
+    return (tuple(row["paths"]), tuple(row["disabled"]),
+            tuple((entry["rule"], entry["severity"]) for entry in row["severity"]))
+
+
+def merge_scope_rows(previous_rows, current_rows):
+    """Current rows in file order, then rows only a previous evaluation had. Drop counts accumulate like
+    `disabled_findings`; severity counts are recomputed for current scopes and carried for the others."""
+    carried = {}
+    for row in previous_rows:
+        key = scope_key(row)
+        if key in carried:
+            carried[key]["disabled_findings"] += row["disabled_findings"]
+        else:
+            carried[key] = {**row, "paths": list(row["paths"]), "disabled": list(row["disabled"]),
+                            "severity": [dict(entry) for entry in row["severity"]]}
+    result = []
+    for row in current_rows:
+        old = carried.pop(scope_key(row), None)
+        if old is not None:
+            row["disabled_findings"] += old["disabled_findings"]
+        result.append(row)
+    return result + list(carried.values())
+
+
+def apply_rules(findings, rules, previous):
+    """Global and path-scoped disabled rules and severity overrides. Returns the kept findings, the
+    cumulative disabled count, the disabled `producer/rule` keys and the `policy.rule_scopes` rows.
+
+    A scoped drop is attributed to the last matching scope that disables the key. The last matching scope
+    with an override for the key (exact before `producer/*`) sets the severity; otherwise `rules.severity`."""
+    scopes = rules.scopes
+    dropped = [0] * len(scopes)
+    rated = [0] * len(scopes)
+    dropped_keys = set()
+    cache = {}
+    kept = []
+    for hit in findings:
+        key = f"{hit['producer']}/{hit['rule']}"
+        if key in rules.disabled:
+            continue
+        matching = ()
+        parts = finding_parts(hit) if scopes else None
+        if parts is not None:
+            matching = cache.get(parts)
+            if matching is None:
+                matching = cache[parts] = tuple(index for index in range(len(scopes) - 1, -1, -1)
+                                                if any(rule.matches(parts) for rule in scopes[index].rules))
+        owner = next((index for index in matching if key in scopes[index].disabled), None)
+        if owner is not None:
+            dropped[owner] += 1
+            dropped_keys.add(key)
+            continue
+        override = None
+        for index in matching:
+            levels = scopes[index].severity
+            override = levels.get(key) or levels.get(hit["producer"] + "/*")
+            if override:
+                rated[index] += 1
+                break
+        override = override or rules.severity.get(key)
+        if override:
+            hit["severity"] = override
+        kept.append(hit)
+    disabled = len(findings) - len(kept) + previous.get("disabled_findings", 0)
+    disabled_rules = set(previous.get("disabled_rules", [])) | rules.disabled | dropped_keys
+    current = [scope_row(scope, dropped[index], rated[index]) for index, scope in enumerate(scopes)]
+    return kept, disabled, disabled_rules, merge_scope_rows(previous.get("rule_scopes", []), current)
+
+
 def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=None, epss=None, kev=None,
              today=None, ownership=None, profiles=()):
     """Apply enrichment, rule profile, license findings, ownership, exceptions, comparison, gates and control
@@ -584,13 +724,7 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
     enrich.apply(findings, epss=loaded.get("epss"), kev=loaded.get("kev"))
 
     # 1. Rule profile.
-    kept = [f for f in findings if f"{f['producer']}/{f['rule']}" not in rules.disabled]
-    disabled = len(findings) - len(kept) + previous.get("disabled_findings", 0)
-    disabled_rules = set(previous.get("disabled_rules", [])) | rules.disabled
-    for hit in kept:
-        override = rules.severity.get(f"{hit['producer']}/{hit['rule']}")
-        if override:
-            hit["severity"] = override
+    kept, disabled, disabled_rules, rule_scopes = apply_rules(findings, rules, previous)
 
     # 2. License findings from the inventory and from each complete image inventory.
     earlier = {f["fingerprint"]: f.get("new") for f in kept if f.get("risk_type") == "license"}
@@ -824,6 +958,8 @@ def evaluate(report, *, policy=None, exceptions=None, fail_on=None, new_since=No
             report["policy"]["unknown_below_threshold"] = unscored
     if disabled_rules:
         report["policy"]["disabled_rules"] = sorted(disabled_rules)
+    if rule_scopes:
+        report["policy"]["rule_scopes"] = rule_scopes
     reordered = ordered(report, REPORT_ORDER)
     report.clear()
     report.update(reordered)

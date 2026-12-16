@@ -252,6 +252,14 @@ class ProfileTests(unittest.TestCase):
                          [{"gate": "profile:synthetic-1.0:insufficient_evidence", "count": 1, "limit": 0}])
         # A later gate without the policy cannot recover what the disabled rule removed.
         self.assertEqual(by_id(reevaluate(gated, today=TODAY))["1.1"]["evidence_gaps"], ["rule_disabled"])
+        # Issue #156: a path scope that removed a finding of a mapped rule blocks the control too.
+        for paths, expected in ((["Dockerfile"], ("insufficient_evidence", ["rule_disabled"])),
+                                (["tests/"], ("findings", []))):
+            scoped = self.save("scoped.json", {"version": 1, "rules": {"scopes": [
+                {"paths": paths, "disabled": ["crab/CRAB-CTR-001"]}]}})
+            with self.subTest(paths=paths):
+                user = by_id(validate(reevaluate(report, policy=scoped, today=TODAY)))["1.1"]
+                self.assertEqual((user["status"], user["evidence_gaps"]), expected)
 
     def test_thresholds_are_independent_of_the_main_policy(self):
         self.files()
