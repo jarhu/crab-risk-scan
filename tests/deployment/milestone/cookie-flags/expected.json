@@ -1,0 +1,9 @@
+{
+  "engine": "opengrep",
+  "findings": [
+    {"rule": "crab-python-cookie-secure", "kind": "review", "path": "session.py", "line": 9},
+    {"rule": "crab-python-cookie-httponly", "kind": "review", "path": "session.py", "line": 10},
+    {"rule": "crab-js-cookie-secure", "kind": "review", "path": "session.js", "line": 7},
+    {"rule": "crab-js-cookie-httponly", "kind": "review", "path": "session.js", "line": 8}
+  ]
+}
