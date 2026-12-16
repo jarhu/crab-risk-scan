@@ -2,7 +2,7 @@
 
 This page lists what each CRAB operation sends over the network, where it goes, which credential it uses, which report fields reveal metadata and what stays on disk. A default scan opens no connection of its own: engines run with their offline flags, and everything a CI job publishes goes through the CI system ([standalone and connected modes](ci.md#standalone-and-connected-modes)). Each row is short and links to the page that owns the details. The [network policy](network.md) restricts or refuses the connections that CRAB itself opens.
 
-> **Verified revision.** The commands on this page were checked on 11 December 2026 against commit [`ab84458962de6b4b8348a3b35a30b7c626281975`](https://github.com/jarhu/crab-risk-scan/commit/ab84458962de6b4b8348a3b35a30b7c626281975) (CRAB 0.3.2 plus unreleased changes), installed from source on Linux with no engines. The offline policy refused `--online`. The updated container command below was not part of that run. The [approved upload](#approved-server-upload) ran against a stub server on `127.0.0.1` with a restricted policy, and again with an offline policy. The `docker run` form ran with a test image that holds CRAB from source and no engines, not with the scanner image. A live GitHub workflow and real engines were not run: the [GitHub Actions example](#github-actions-without-sarif-or-artifacts) was checked only against the text of `action.yml` at that commit and at `v0.3.2`.
+> **Verified revision.** The commands on this page were checked on 11 December 2026 against commit [`ab84458962de6b4b8348a3b35a30b7c626281975`](https://github.com/jarhu/crab-risk-scan/commit/ab84458962de6b4b8348a3b35a30b7c626281975) (CRAB 0.3.2 plus unreleased changes), installed from source on Linux with no engines. The offline policy refused `--online`. The updated container command below was not part of that run. The [approved upload](#approved-server-upload) ran against a stub server on `127.0.0.1` with a restricted policy, and again with an offline policy. The `docker run` form ran with a test image that holds CRAB from source and no engines, not with the scanner image. A live GitHub workflow and real engines were not run: the [GitHub Actions example](#github-actions-without-sarif-or-artifacts) was checked only against the text of `action.yml` and `scanner.Dockerfile` at that commit, and its `credential-key` note against `action.yml` at `v0.3.2`. Its build step was not run.
 
 ## What leaves the scan environment
 
@@ -161,7 +161,7 @@ Read the result in `crab-run.json`: `upload.status` is `uploaded` or `failed`. A
 
 ### GitHub Actions without SARIF or artifacts
 
-The example builds the scanner from the verified revision and runs the action from that same commit. The build needs network access. The [v0.3.2 tag run](https://github.com/jarhu/crab-risk-scan/issues/260) left the default image unpublished.
+The example builds the scanner from the verified revision and runs the action from that same commit. The build needs network access. The [v0.3.2 tag run](https://github.com/jarhu/crab-risk-scan/actions/runs/47687566322) left the default image unpublished.
 
 ```yaml
 permissions:
