@@ -697,10 +697,41 @@ def check_schedule_capacity(db, project_id):
         raise ApiError(422, f"the project already has {MAX_SCHEDULES} schedules")
 
 
-def validate_options(options):
+SNAPSHOT_LABELS = ("revision", "branch")
+
+
+def forbidden_labels(options, *, source_type):
+    """Snapshot labels in `options` that a source of `source_type` does not take. Only git sources
+    reject them: a git job labels its scan from its checkout and source.ref, and the worker ignores
+    option labels on it. Path sources (and their queued forms) keep them."""
+    if source_type != "git":
+        return []
+    return [field for field in SNAPSHOT_LABELS if field in options]
+
+
+def check_labels(options, *, source_type, stored=False):
+    forbidden = forbidden_labels(options, source_type=source_type)
+    if forbidden:
+        names = " and ".join(f"options.{field}" for field in forbidden)
+        verb = "applies" if len(forbidden) == 1 else "apply"
+        if stored:
+            raise ApiError(422, f"the schedule's stored {names} {verb} to path sources only; "
+                                "send options without them together with the new source")
+        raise ApiError(422, f"{names} {verb} to path sources only; a git job takes the revision "
+                            "from its checkout and the branch from source.ref")
+
+
+def validate_options(options, *, source_type, lenient=False):
+    """Validate job or schedule options for a source of `source_type`. With `lenient`, used when
+    re-checking a stored schedule, labels the source does not take are dropped instead of rejected."""
     options = options or {}
     if not isinstance(options, dict) or set(options) - {"engines", "sbom", "fail_on", "branch", "revision"}:
         raise ApiError(422, "options accept engines, sbom, fail_on, branch and revision")
+    if lenient:
+        forbidden = forbidden_labels(options, source_type=source_type)
+        options = {key: value for key, value in options.items() if key not in forbidden}
+    else:
+        check_labels(options, source_type=source_type)
     result = {}
     for field in ("branch", "revision"):
         if field in options:
@@ -949,7 +980,9 @@ def enqueue_due(db, settings, now=None):
             job.status, job.finished_at, job.error = "failed", now, f"schedule source rejected: {exc.detail}"
         else:
             try:
-                job.options = validate_options(options)
+                # A schedule stored with labels on a git source before they were rejected keeps
+                # running; its jobs leave the labels out, as the worker ignored them anyway.
+                job.options = validate_options(options, source_type=checked["type"], lenient=True)
             except ApiError as exc:
                 job.status, job.finished_at, job.error = "failed", now, f"schedule options rejected: {exc.detail}"
         if job.status != "failed":
