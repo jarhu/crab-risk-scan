@@ -725,8 +725,8 @@ SCHEDULE_REVISION = "schedules do not accept options.revision; a fixed revision 
 
 
 def without_revision(options):
-    """Schedule options as a run uses them. A fixed revision would go stale on the first new commit,
-    so every run leaves it out.
+    """Schedule options as a run uses them. A fixed revision would go stale on the first new commit
+    and override the revision a path job reads from its checkout, so every run leaves it out.
     Values other than a dict are returned unchanged for validate_options to reject."""
     if isinstance(options, dict):
         return {key: value for key, value in options.items() if key != "revision"}
