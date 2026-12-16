@@ -1,0 +1,6 @@
+{
+  "engine": "opengrep",
+  "findings": [
+    {"rule": "crab-python-xml-entities", "kind": "review", "path": "feed.py", "line": 5}
+  ]
+}
