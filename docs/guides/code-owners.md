@@ -48,7 +48,7 @@ osv-scanner       pinned 2.7.1     found -         not_installed     -
 syft              pinned 1.32.0    found -         not_installed     -
 ```
 
-This builds CRAB from a source revision you reviewed. It is separate from the releases on PyPI and in the container registry. Record the full commit hash: every commit since the `v0.3.2` release still reports the version `0.3.2`, so the version string does not identify the scanner's rules. `engines` lists the external engines. None is installed yet, and the first scans use only CRAB's built-in checks.
+This builds CRAB from a source revision you reviewed. It is separate from the releases on PyPI and in the container registry. Record the full commit hash: the verified source revision reported version `0.3.2`, and unreleased commits can share a version string, so the version string alone does not identify the scanner's rules. `engines` lists the external engines. None is installed yet, and the first scans use only CRAB's built-in checks.
 
 ### 2. Make a practice repository from the shipped fixture
 

@@ -8,7 +8,9 @@ import hashlib
 import json
 import re
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 
@@ -94,16 +96,45 @@ def image_repository(repository, role):
     return f"ghcr.io/{repository.split('/')[0].lower()}/{IMAGES[role]}"
 
 
-def staged_refs(refs, repository, version):
+def staged_images(refs, repository, version):
+    """Validate both promotion plans before publishing anything to PyPI."""
     staged = {}
     for role in IMAGES:
         name = image_repository(repository, role)
-        ref = (regular(refs / f"{role}.ref", SMALL).read_text(encoding="ascii", errors="replace")).strip()
+        ref = regular(refs / f"{role}.ref", SMALL).read_text(encoding="ascii", errors="replace").rstrip("\n")
         require(re.fullmatch(re.escape(name) + r"@sha256:[0-9a-f]{64}", ref), f"unexpected staged reference: {role}")
-        tags = regular(refs / f"{role}.tags", SMALL).read_text(encoding="ascii", errors="replace").split()
+        tags = regular(refs / f"{role}.tags", SMALL).read_text(encoding="ascii", errors="replace").splitlines()
         require(f"{name}:{version}" in tags, f"staged tags lack the release version: {role}")
-        staged[role] = ref
+        minor = ".".join(version.split(".")[:2])
+        allowed = {f"{name}:{version}", f"{name}:{minor}", f"{name}:latest"}
+        require(set(tags) <= allowed and len(tags) == len(set(tags)), f"unexpected staged tags: {role}")
+        staged[role] = (ref, tags)
     return staged
+
+
+def check_index(reference, digest):
+    """Retry only failed registry reads. A different index is a hard failure."""
+    for delay in (5, 10, 20, 30, 60, None):
+        try:
+            raw = subprocess.check_output(
+                ["docker", "buildx", "imagetools", "inspect", "--raw", reference], timeout=45,
+                stderr=subprocess.PIPE)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            require(delay is not None, f"cannot read public image index: {reference}")
+            print(f"Cannot read {reference}. Retrying in {delay}s.", file=sys.stderr, flush=True)
+            time.sleep(delay)
+            continue
+        require("sha256:" + hashlib.sha256(raw).hexdigest() == digest, f"image index digest mismatch: {reference}")
+        return
+
+
+def check_images(refs, repository, version, mode):
+    for ref, tags in staged_images(refs, repository, version).values():
+        name, digest = ref.split("@")
+        # Only the exact version must remain stable after promotion. Aliases can move in later releases.
+        targets = {"staged": [ref], "promoted": tags, "version": [f"{name}:{version}"]}
+        for reference in targets[mode]:
+            check_index(reference, digest)
 
 
 def latest_evidence(root):
@@ -149,7 +180,7 @@ def assemble(dist, refs, evidence, output, *, repository, tag, commit, run_id):
     wheel, sdist, manifest_name = names(version)
     require({path.name for path in dist.iterdir()} == {wheel, sdist}, "DIST must contain only the matching wheel and sdist")
     hashes = {name: file_sha256(dist / name) for name in (wheel, sdist)}
-    staged = staged_refs(refs, repository, version)
+    staged = {role: ref for role, (ref, _) in staged_images(refs, repository, version).items()}
 
     platforms = {role: {} for role in IMAGES}
     for arch, path in sorted(latest_evidence(evidence).items()):
@@ -294,6 +325,10 @@ def main(argv=None):
     check.add_argument("directory", type=Path)
     check.add_argument("--same-as", type=Path, help="require byte-identical files in this directory")
 
+    images = commands.add_parser("check-images", parents=[common], help="resolve public indexes and check their digests")
+    images.add_argument("refs", type=Path)
+    images.add_argument("--mode", choices=("staged", "promoted", "version"), required=True)
+
     attestation = commands.add_parser("check-attestation", parents=[common], help="check gh attestation verify JSON")
     attestation.add_argument("result", type=Path)
     attestation.add_argument("--sha256", required=True, help="subject SHA-256 (hexadecimal)")
@@ -311,6 +346,8 @@ def main(argv=None):
                      commit=args.commit, run_id=args.run_id)
         elif args.command == "verify":
             verify(args.directory, repository=args.repository, tag=args.tag, commit=args.commit, same_as=args.same_as)
+        elif args.command == "check-images":
+            check_images(args.refs, args.repository, identity(args.repository, args.tag, args.commit), args.mode)
         elif args.command == "check-attestation":
             check_attestation(args.result, repository=args.repository, tag=args.tag, commit=args.commit,
                               sha256=args.sha256)

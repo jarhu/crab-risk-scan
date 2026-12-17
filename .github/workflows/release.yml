@@ -143,14 +143,32 @@ jobs:
       # The publisher writes attestations beside its inputs. Keep the qualified dist pristine.
       - name: Prepare upload directory
         run: cp -R dist upload-dist
-      # A re-run after a partial upload adds only the missing files; verify-published then requires
-      # every file on PyPI to match the SHA-256 of the built dist.
+      # A re-run after a partial upload adds only the missing files.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: upload-dist/
           skip-existing: true
-      - name: Verify complete PyPI release before promoting images
-        run: python3 tests/deployment/distribution.py dist "$RUNNER_TEMP/confirmed" --published
+
+  # A delayed public read must be recoverable without another upload or pypi approval.
+  verify-pypi:
+    name: Verify complete PyPI release before promoting images
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - run: python tests/deployment/distribution.py dist "$RUNNER_TEMP/confirmed" --published
 
   stage:
     name: Stage the ${{ matrix.name }} image
@@ -244,6 +262,9 @@ jobs:
     needs: [stage, deployment]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: image-ref-*
@@ -251,19 +272,14 @@ jobs:
           path: refs
       # No registry login: verify-published pulls without credentials after PyPI publication, which
       # cannot be undone. Private packages fail here, before either publishing job is requested.
-      - name: Resolve both staged indexes without registry credentials
+      - name: Check both tag lists and resolve both staged indexes without registry credentials
         run: |
-          for role in scanner server; do
-            ref="$(cat "refs/$role.ref")"
-            if ! docker buildx imagetools inspect --raw "$ref" > /dev/null; then
-              echo "::error title=Staged image not public::Make the package of $ref public, then re-run the failed jobs."
-              exit 1
-            fi
-          done
+          python3 tests/deployment/release_evidence.py check-images refs --mode staged \
+            --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
 
   images:
     name: Promote qualified image indexes
-    needs: [build, suite, deployment, controls, public, pypi]
+    needs: [build, suite, deployment, controls, public, verify-pypi]
     runs-on: ubuntu-latest
     environment:
       name: release
@@ -288,10 +304,6 @@ jobs:
             args=()
             for tag in "${tags[@]}"; do args+=(-t "$tag"); done
             docker buildx imagetools create "${args[@]}" "$ref"
-            for tag in "${tags[@]}"; do
-              actual="$(docker buildx imagetools inspect "$tag" | awk '$1 == "Digest:" {print $2}')"
-              test "$actual" = "${ref#*@}"
-            done
           done
 
   verify-published:
@@ -323,6 +335,10 @@ jobs:
           pattern: image-ref-*
           merge-multiple: true
           path: ${{ runner.temp }}/refs
+      - name: Verify every promoted tag anonymously before testing the images by digest
+        run: |
+          python tests/deployment/release_evidence.py check-images "$RUNNER_TEMP/refs" --mode promoted \
+            --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
       - name: Smoke both published images by digest without rebuilding or registry credentials
         run: |
           python tests/deployment/smoke.py "$RUNNER_TEMP/published/images" --check-dependencies \
@@ -405,13 +421,9 @@ jobs:
           for role in scanner server; do
             ref="$(cat "$RUNNER_TEMP/refs/$role.ref")"
             check "oci://$ref" "$role" "${ref#*@sha256:}"
-            # Anonymous lookup: the release tag must resolve to the qualified index users will verify.
-            actual="$(docker buildx imagetools inspect "${ref%@*}:$version" --format '{{json .Manifest.Digest}}')"
-            if [ "$actual" != "\"${ref#*@}\"" ]; then
-              echo "::error title=Image tag mismatch::${ref%@*}:$version does not resolve to the qualified index"
-              exit 1
-            fi
           done
+          python3 tests/deployment/release_evidence.py check-images "$RUNNER_TEMP/refs" --mode version \
+            --repository "$GITHUB_REPOSITORY" --tag "$TAG" --commit "$GITHUB_SHA"
           # The same command must reject changed bytes, another commit and another tag or workflow.
           cp "$wheel" "$RUNNER_TEMP/release-checks/changed.whl"
           printf 'x' >> "$RUNNER_TEMP/release-checks/changed.whl"
@@ -477,7 +489,8 @@ jobs:
           mkdir "$readback"
           for name in "crab_risk_scan-$version-py3-none-any.whl" "crab_risk_scan-$version.tar.gz" SHA256SUMS \
                       "crab-risk-scan-$version-release.json"; do
-            curl -fsSL --retry 5 -o "$readback/$name" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
+            curl -fsSL --retry 5 --retry-all-errors --retry-max-time 120 -o "$readback/$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$name"
           done
           python3 tests/deployment/release_evidence.py verify "$readback" --repository "$GITHUB_REPOSITORY" \
             --tag "$TAG" --commit "$GITHUB_SHA" --same-as "$RUNNER_TEMP/release"

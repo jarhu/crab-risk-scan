@@ -425,6 +425,8 @@ def summary_lines(report, *, exit_code, output_dir=None, upload=None, engine_pol
     for item in imports:
         if item.get("targets") is not None:
             lines.append(f"Targets (input {plain(item['input'])}): {plain(item['producer'])} {plain(item['targets'])}")
+        if item.get("skipped_targets"):
+            lines.append(f"Skipped targets (input {plain(item['input'])}): {item['skipped_targets']}")
         if item.get("unevaluated_manifests"):
             lines.append(f"Manifests without evaluated packages (input {plain(item['input'])}): "
                          f"{len(item['unevaluated_manifests'])}")

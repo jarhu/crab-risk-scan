@@ -96,6 +96,18 @@ class LiveEngineTests(unittest.TestCase):
         self.assertRegex(summary.lower(), r"kubernetes.*complete.*\b0\b")
         self.assertRegex(summary.lower(), r"helm.*skipped.*offline")
 
+    def test_opengrep_counts_minified_and_oversized_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            (target / "large.js").write_text("const data = 1;\n" * 84000)
+            (target / "app.min.js").write_text("const a = 1;\n" * 3600)
+            (target / "main.js").write_text("const x = 1;\n")
+            run = cli("scan", target, "--engines", "opengrep", "--fail-on", "none")
+            self.assertEqual(run.returncode, 2, run.stderr)
+            entry, = json.loads(run.stdout)["imports"]
+            self.assertEqual((entry["status"], entry["reason"]), ("partial", "opengrep_skipped_target"))
+            self.assertEqual((entry["targets"], entry["skipped_targets"]), (1, 2))
+
     def test_opengrep_language_pack(self):
         files = {
             "browser.js": ("node.innerHTML = html;", "node.textContent = html;"),

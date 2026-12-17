@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import __version__, checkov_wheel, enginepolicy, integrity, netpolicy
-from .evidence import relative_path, token
+from .evidence import reportable_manifest, token
 from .reports.files import UnsafeOutputError, checked_parent, normalize
 from .rules import is_dockerfile
 
@@ -813,14 +813,8 @@ def ecosystems(files):
 def osv_manifests(files):
     """Match the ecosystem inventory without reading files or emitting unsafe checkout paths."""
     for path in files.paths:
-        if not manifest_ecosystem(PurePosixPath(path).name) or len(path) > 4096:
-            continue
-        try:
-            path.encode("utf-8")  # Unix file names can contain undecodable bytes.
-            if relative_path(path) == path:
-                yield path
-        except ValueError:
-            continue
+        if manifest_ecosystem(PurePosixPath(path).name) and reportable_manifest(path):
+            yield path
 
 
 def rule_pack_suffixes(path=RULE_PACK):
@@ -1401,16 +1395,15 @@ def run_engines(options, work_root, *, archive=None, omit_image=False, into=None
             # The cached list is exactly the set passed to the successful batches.
             meta["targets"] = len(_shellcheck_files(files))
         if name in {"trivy", "osv-scanner"} and status in {"complete", "skipped"}:
-            # Only a live scan knows the checkout's lockfiles; saved imports are not reconciled. Installed
-            # packages under node_modules are not project lockfiles.
+            # Reconcile only the lockfiles supported by this live engine, excluding node_modules.
             expected = reported_lockfiles(name, files)
-            if expected and status == "skipped" and reason == "no_packages":
-                status, reason = "failed", "lockfile_not_reported"
-            elif expected:
-                meta["expected_lockfiles"] = expected
-        if name == "osv-scanner" and (status == "complete" or reason == "no_packages"):
-            # Only a live scan knows which manifests the engine could have reported.
-            meta["expected_manifests"] = sorted(osv_manifests(files))
+            if name == "osv-scanner":
+                # Keep the inventory even when OSV exits 128 without writing a report.
+                meta["expected_manifests"] = sorted(osv_manifests(files))
+            if expected:
+                meta["expected_lockfiles"] = sorted(expected)
+                if status == "skipped" and reason == "no_packages":
+                    status, reason = "failed", "lockfile_not_reported"
         if truncated and status in {"complete", "partial", "skipped"}:
             status, reason = ("partial" if ctx.report.is_file() else "failed"), "inventory_truncated"
         meta["status"] = status

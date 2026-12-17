@@ -24,6 +24,16 @@ class MissingLockfiles(unittest.TestCase):
             self.assertEqual(result["imports"][0]["status"], "partial")
             self.assertEqual([e["path"] for e in result["errors"]], ["uv.lock"])
 
+    def test_unsafe_inventory_names_keep_the_failure_without_emitting_a_path(self):
+        meta = {"origin": "engine", "status": "failed", "reason": "lockfile_not_reported",
+                "expected_lockfiles": ["bad\n/uv.lock", "bad\udcff/uv.lock", "a" * 4096 + "/uv.lock"]}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = validate(collect(scan(root), root=root, inputs=[("osv", None, meta)]))
+            self.assertEqual(exit_status(result), 2)
+            self.assertEqual(result["errors"], [{"input": 1, "producer": "osv",
+                                                 "reason": "lockfile_not_reported"}] * 3)
+
     def test_retains_unreported_nested_lockfile(self):
         for name, doc in (("trivy", {"Results": [{"Target": "uv.lock"}]}),
                           ("osv", {"results": [{"source": {"type": "lockfile", "path": "uv.lock"}}]})):

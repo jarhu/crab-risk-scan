@@ -304,6 +304,40 @@ class KeepTests(Folder):
         self.assertEqual((entry["status"], entry["reason"]), ("skipped", "no_packages"))
         self.assertEqual(entry["unevaluated_manifests"], ["requirements.txt"])
 
+    def test_no_packages_names_missing_lockfiles_and_preserves_reason_on_replay(self):
+        (self.target / "tools").mkdir()
+        for filename in ("tools/uv.lock", "uv.lock", "requirements.txt"):
+            (self.target / filename).touch()
+        live = self.run_osv("sys.exit(128)\n")
+        self.assertEqual(live.exit_code, 2)
+        self.assertEqual(live.report["imports"][0]["unevaluated_manifests"],
+                         ["requirements.txt", "tools/uv.lock", "uv.lock"])
+        self.assertEqual(live.report["errors"], [
+            {"input": 1, "producer": "osv", "reason": "lockfile_not_reported", "path": path}
+            for path in ("tools/uv.lock", "uv.lock")])
+        manifest = self.raw / "run-manifest.json"
+        self.assertNotIn("uv.lock", manifest.read_text())
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=manifest))
+        self.assertEqual(replay.exit_code, 2)
+        self.assertEqual(replay.report["errors"],
+                         [{"input": 1, "producer": "osv", "reason": "lockfile_not_reported"}])
+
+    def test_opengrep_skip_count_survives_manifest_replay(self):
+        doc = {"version": "2.0.0", "results": [], "errors": [],
+               "paths": {"skipped": [{"path": "SYNTHETIC_CANARY.js", "details": CANARY}]}}
+        body = ("out = sys.argv[sys.argv.index('--output') + 1]\n"
+                f"open(out, 'w').write(json.dumps({doc!r}))\n")
+        tool = fake_engine(self.base / "bin/opengrep", body, version="2.0.0")
+        live = pipeline.execute(self.options(engines="opengrep", engine_paths={"opengrep": tool}))
+        manifest = self.raw / "run-manifest.json"
+        self.assertEqual(json.loads(manifest.read_text())["reports"][0]["status"], "partial")
+        self.assertNotIn(CANARY, manifest.read_text())
+        replay = pipeline.execute(ScanOptions(self.target, engines="none", run_manifest=manifest))
+        for result in (live, replay):
+            self.assertEqual(result.exit_code, 2)
+            self.assertEqual(result.report["imports"][0]["skipped_targets"], 1)
+            self.assertNotIn(CANARY, json.dumps(result.report))
+
     def test_missing_lockfile_stays_partial_on_manifest_replay(self):
         (self.target / "uv.lock").touch()
         for db in (self.cache / "trivy/db/trivy.db", engines.osv_database_dir(self.cache) / "PyPI/all.zip"):
@@ -389,7 +423,7 @@ class KeepTests(Folder):
         self.assertEqual(self.statuses(result), [("trivy", "partial", "lockfile_not_reported"),
                                                  ("osv", "failed", "lockfile_not_reported")])
         self.assertEqual([(e["producer"], e.get("path"), e["reason"]) for e in result.report["errors"]],
-                         [("trivy", "poetry.lock", "lockfile_not_reported"), ("osv", None, "producer_failed")])
+                         [("trivy", "poetry.lock", "lockfile_not_reported"), ("osv", "poetry.lock", "lockfile_not_reported")])
         self.assertNotIn(CANARY, json.dumps(result.report))
 
     def test_lockfile_reconciliation_negative_controls(self):
